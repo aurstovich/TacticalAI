@@ -1,15 +1,17 @@
-# Tactical AI — Phase 1
+# Tactical AI — Phase 1 + Phase 2 (CP4)
 
 Двумерная тактическая симуляция боя «отделение против отделения» на сетке 50×50.
 Проект — фундамент для последующего обучения с подкреплением (Gymnasium + PPO),
 поэтому главное требование к коду — **воспроизводимость, отсутствие утечки
 информации о противнике и чёткое разделение слоёв**. Нейросетей и зависимостей
-от RL-библиотек на этом этапе нет.
+от RL-библиотек пока нет.
 
-> **Статус.** Реализованная часть соответствует Phase 1 + CP1 (199 быстрых
-> тестов). Проектирование Phase 2 (CP4: пространство `Discrete(5008)`, маска
-> действий, механика изготовок) зафиксировано в `docs\phase2_*.md`, но в коде
-> ещё не начато.
+> **Статус.** Реализованы Phase 1 + CP1 + CP4: плоское пространство действий
+> `Discrete(5008)`, маска допустимых действий и механика изготовок (скорость,
+> скрытность). 248 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
+> A 19/26/5 (тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 0 расхождений.
+> Отчёт CP4 — `docs\phase2_cp4_report.md`. Следующий этап — CP2
+> (Gymnasium-обёртка, frame-skip).
 
 ---
 
@@ -25,6 +27,8 @@
 - Абстрактный бой: мораль, усталость, боеприпасы, укрытия, контролируемый ГСЧ.
 - Три сценария (A/B/C), headless-режим, визуализация на pygame с HUD.
 - Скриптовый командир (`ScriptedCommander`) и диспетчер решений (`Director`).
+- CP4: пространство действий `Discrete(5008)` с кодеком и маской
+  (`environment/action_space.py`), три изготовки с ценой по скорости и скрытности.
 
 ---
 
@@ -136,7 +140,8 @@ E:\dev\TacticalAI
 │   ├── world.py                шаг симуляции, исход, приказы
 │   └── scenarios.py            сборка сценариев A/B/C/symmetric
 ├── environment\                мост к будущему RL
-│   ├── actions.py              Decision → Action, дискретная кодировка
+│   ├── actions.py              Decision → Action, легаси-кодировка (10 004)
+│   ├── action_space.py         Discrete(5008): кодек, маска, проходимость (CP4)
 │   └── observations.py         observe(view) → np.ndarray
 ├── ai\                         тактический уровень
 │   ├── base.py                 CommanderPolicy, Decision, DecisionKind
@@ -145,8 +150,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-├── docs\                       аудиты, baseline и проектные документы Phase 2
-└── tests\                      199 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline, проектные документы и отчёт CP4
+└── tests\                      248 быстрых + 7 медленных тестов
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -166,6 +171,7 @@ E:\dev\TacticalAI
 
 ```python
 from ai.director import Director, default_policies
+from environment.action_space import action_mask, decode_index, encode_index
 from environment.observations import observe
 from runner import run_scenario
 from simulation.scenarios import build_scenario
@@ -180,13 +186,59 @@ director = Director(world, default_policies(world))
 step = director.tick()
 
 # Наблюдение отделения — только то, что оно знает само
-vector = observe(world.view_for("blue-1"))   # shape (57,), dtype float32
+view = world.view_for("blue-1")
+vector = observe(view)              # shape (57,), dtype float32
+
+# Пространство действий CP4: маска и кодирование индексов
+mask = action_mask(view)            # shape (5008,), dtype bool
+action = decode_index(1, view)      # Action.move_to((0.0, 0.0))
+assert encode_index(action, view) == 1
 ```
 
 Наблюдение — вектор длины **57**: позиция (2), местность под собой (6),
 свои показатели (4), приказ one-hot + наличие (6), состояние (4), изготовка (3),
 вектор до цели (3), прогресс удержания (1), контакты (4 слота × 7 полей).
 Позиции противника попадают в вектор **только** как контакты.
+
+---
+
+## Пространство действий и изготовки (CP4)
+
+`environment/action_space.py` — плоское `Discrete(5008)` для карты 50×50
+(`S(N, K) = 2·N² + 1 + |Posture| + K`, K = 4):
+
+| Индексы | Действие | Параметр |
+|---|---|---|
+| `0` | `HOLD` | — |
+| `1..2500` | `MOVE_TO` | клетка `(x, y)`, `cell = y·N + x` |
+| `2501..2503` | `SET_POSTURE` | `MOVING` / `DEFENSIVE` / `PRONE` |
+| `2504..5003` | `WITHDRAW_TO` | клетка `(x, y)` |
+| `5004..5007` | `FIRE_AT` | слот контакта `0..3` |
+
+- `decode_index(index, view)` → `Action`, `encode_index(action, view)` →
+  канонический индекс; у `HOLD` и `SET_POSTURE` нет координат, дубликатов нет.
+- `action_mask(view, passable=None)` → булев массив длины 5008: `HOLD` и три
+  изготовки валидны всегда; `MOVE_TO`/`WITHDRAW_TO` — только проходимые клетки;
+  `FIRE_AT` — видимый контакт в пределах `engage_range`. Порядок слотов
+  совпадает с контактным блоком `observe(view)`.
+- `passable_cells(view)` → булева сетка `(N, N)` из `SquadView.grid`.
+- Легаси-кодировщик `environment/actions.py` (`discrete_size(50) == 10004`)
+  сохранён без изменений.
+
+Изготовки (`SimConfig`, `configs/default.json`):
+
+| Изготовка | Скорость | Скрытность | Защита (`defense_bonus`) |
+|---|---:|---:|---:|
+| `MOVING` | 1.00 | 0.00 | 0.0 |
+| `DEFENSIVE` | 0.70 | 0.00 | 1.0 |
+| `PRONE` | 0.25 | 0.30 | 0.7 |
+
+Скорость умножается на множитель изготовки (`World._move_squads`), скрытность
+цели уменьшает дальность обнаружения (`detection.detection_range(...,
+target_posture=...)`): `PRONE` в открытом поле виден с 11.2 вместо 16.0 клеток.
+`defense_bonus` не менялся. Коэффициенты — **рабочие предварительные
+(экспериментальные)**; замеры и решение шлюза CP4.6 — в
+`docs\phase2_cp4_report.md`.
 
 ---
 
@@ -206,6 +258,10 @@ vector = observe(world.view_for("blue-1"))   # shape (57,), dtype float32
 | `hold_ticks` | 8 | тиков удержания для победы |
 | `max_ticks` | 300 | лимит длительности боя |
 
+Изготовки (CP4): `posture_speed_moving` 1.0, `posture_speed_defensive` 0.7,
+`posture_speed_prone` 0.25, `posture_concealment_defensive` 0.0,
+`posture_concealment_prone` 0.3 — рабочие предварительные коэффициенты.
+
 Свой файл: `--config путь\к\файлу.json`.
 
 ---
@@ -213,8 +269,8 @@ vector = observe(world.view_for("blue-1"))   # shape (57,), dtype float32
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 199 быстрых (~60 с)
-.\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий (~55 с)
+.\.venv\Scripts\python.exe -m pytest -q              # 248 быстрых (199 базовых + 49 CP4)
+.\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
 ```
 
 CLI-тесты сами задают UTF-8 дочернему процессу, поэтому зелёный прогон не
@@ -225,7 +281,9 @@ CLI-тесты сами задают UTF-8 дочернему процессу, 
 диагонали и лучи по границам клеток), бой и мораль, сборка сценариев,
 вектор наблюдения, **отсутствие утечки** (сигнатура `observe(view)`, ловушка
 вместо `world.squads`, поведенческая проверка на скрытом противнике),
-headless-импорт без pygame, зеркальная симметрия сторон.
+headless-импорт без pygame, зеркальная симметрия сторон, кодек `Discrete(5008)`
+и маска (включая совпадение слотов с наблюдением), границы слоёв,
+роли изготовок и PRONE-манёвр.
 
 Отдельно закреплены регрессии на найденные при разработке дефекты:
 одинаковые приказы обеим сторонам, боеприпасы в оценке остатка силы,
@@ -247,6 +305,11 @@ headless-импорт без pygame, зеркальная симметрия с�
 150 прогонах: расхождений 0. Это проверка отсутствия структурной асимметрии,
 а не «красивого» баланса.
 
+После CP4 (коэффициенты изготовок включены) зеркальные прогоны 50 seed дают:
+A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 прогонов,
+0 ошибок, 0 расхождений. Подробности и качественный анализ —
+`docs\phase2_cp4_report.md`.
+
 ---
 
 ## Ограничения Phase 1
@@ -262,21 +325,21 @@ headless-импорт без pygame, зеркальная симметрия с�
 
 ## Куда двигаться дальше (Phase 2)
 
-Проектные документы Phase 2 лежат в `docs\`:
+Документы Phase 2 лежат в `docs\`:
 
-- `phase2_decisions.md` — принятые решения CP4 (кодек, маска, изготовки, frame-skip);
+- `phase2_decisions.md` — проектные решения CP4 и их статусы после шлюза;
 - `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
 - `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
-- `phase2_cp4_implementation_plan.md` — план реализации CP4 (ещё не начат);
+- `phase2_cp4_implementation_plan.md` — план реализации CP4 (выполнен);
+- `phase2_cp4_report.md` — итоговый отчёт CP4: резервная копия, тесты, баланс, качественный анализ;
 - `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
   `phase2_baseline.md` — аудиты и замеры baseline.
 
-Планируемые шаги:
+CP4 (кодек, маска, изготовки) выполнен. Следующие шаги:
 
-1. Реализовать CP4: `environment\action_space.py` (`Discrete(5008)`, `action_mask`,
-   `passable_cells`) и механику изготовок (`SimConfig`, `World`, `detection.py`).
-2. Обернуть `World` в Gymnasium-среду: `reset(seed)`, `step(action)`,
-   наблюдение из `observe(view)`, награда из изменения исхода и потерь.
-3. Заменить `ScriptedCommander` на PPO-политику; сравнение с ботом как baseline.
-4. Добавить обмен контактами между своими отделениями с задержкой.
-5. Ввести шум обнаружения и неполную информацию о силе противника.
+1. CP2: обернуть `World` в Gymnasium-среду (`environment\gym_env.py`):
+   `reset(seed)`, `step(index)`, `action_masks()`, frame-skip, `ActionSource` —
+   по `docs\phase2_integration_design.md`.
+2. Заменить `ScriptedCommander` на PPO-политику; сравнение с ботом как baseline.
+3. Добавить обмен контактами между своими отделениями с задержкой.
+4. Ввести шум обнаружения и неполную информацию о силе противника.

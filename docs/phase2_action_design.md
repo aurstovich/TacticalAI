@@ -1,13 +1,21 @@
-# Проектирование пространства действий (подготовка CP4)
+# Проектирование пространства действий (CP4)
 
 Дата: 2026-12-10. Проект: `E:\dev\TacticalAI`, Phase 1 → Phase 2.
+Обновление: 2026-12-28 — **CP4.1–CP4.3 реализованы**.
 
-**Статус:** исследовательский документ. Код не изменялся, новые модули и тесты
-не создавались, CP2 и обучение не начинались. Все цифры взяты из
-`docs/action_space_audit.md` либо из точечного чтения
-`simulation/actions.py`, `environment/actions.py`, `ai/base.py`,
-`ai/scripted.py`, `simulation/view.py`, `simulation/world.py`,
-`simulation/combat.py`.
+**Статус:** документ-проект; реализация CP4-A выполнена в
+`environment/action_space.py` (CP4.1–4.2) и `tests/test_action_space.py`
+(CP4.1–4.3), см. `docs/phase2_cp4_report.md`. Фактические имена API:
+`action_count(map_size, max_contacts=MAX_CONTACT_SLOTS)`,
+`decode_index(index, view)`, `encode_index(action, view)`,
+`passable_cells(view)`, `action_mask(view, passable=None)`; константы
+`HOLD_INDEX = 0`, `MOVE_BASE = 1`, `PASSABLE_BY_TERRAIN`.
+`action_count(20) = 808` (2·400 + 8), `action_count(50) = 5008`.
+Механика изготовок CP4-B реализована в `simulation/config.py`,
+`simulation/world.py`, `simulation/detection.py` (коэффициенты — рабочие
+предварительные). CP2 (Gymnasium-обёртка, frame-skip) и обучение не начаты.
+Исторические цифры ниже взяты из `docs/action_space_audit.md` и точечного
+чтения кода на 2026-12-10.
 
 ## 1. Что уже есть и что требуется
 
@@ -289,20 +297,21 @@ SIZE           = FIRE_BASE   + K
 - Изготовки механически не сбалансированы (см. п. 12.1): достижимость есть,
   полезности нет.
 
-## 11. Что потребуется изменить при реализации CP4
+## 11. Что изменено при реализации CP4 (фактически)
 
 | Файл | Действие |
 |---|---|
-| `environment/action_space.py` | **новый**: смещения диапазонов, `size(map_size, max_contacts)`, `decode(index, view)`, `mask(view)`, `spec()`. Без `gymnasium`, без `ai` |
-| `environment/actions.py` | **не менять**; новый модуль переиспользует `MAX_CONTACT_SLOTS` и `Action` |
-| `environment/gym_env.py` | **новый, CP2**: `spaces.Discrete(size)`, `action_masks()`, frame-skip |
-| `tests/test_action_space.py` | **новый**: размер, все диапазоны, round-trip, маска, отсутствие контактов, границы |
-| `docs/action_space_audit.md` | добавить ссылку на этот документ и новые цифры |
-| `README.md` | раздел о новом пространстве (по-русски) |
-| `simulation/`, `ai/`, `main.py`, `runner.py` | **без изменений** |
+| `environment/action_space.py` | **новый**: смещения диапазонов, `action_count(map_size, max_contacts)`, `decode_index(index, view)`, `encode_index(action, view)`, `passable_cells(view)`, `action_mask(view, passable=None)`. Без `gymnasium`, без `ai` |
+| `environment/actions.py` | **не менялся**; новый модуль переиспользует `MAX_CONTACT_SLOTS` и `Action` |
+| `environment/gym_env.py` | **новый, CP2** (ещё не создан): `spaces.Discrete(size)`, `action_masks()`, frame-skip |
+| `tests/test_action_space.py` | **новый**: 33 теста — размер, все диапазоны, round-trip, маска, отсутствие контактов, границы слоёв |
+| `tests/test_posture.py` | **новый (CP4.5)**: 12 тестов ролей изготовок |
+| `simulation/config.py`, `simulation/world.py`, `simulation/detection.py`, `configs/default.json` | **изменены (CP4.4–4.5)**: механика изготовок |
+| `README.md`, `docs/phase2_decisions.md`, `docs/phase2_baseline.md`, этот документ, план | обновлены под фактическое состояние |
+| `simulation/actions.py`, `simulation/view.py`, `simulation/units.py`, `simulation/combat.py`, `ai/*`, `main.py`, `runner.py` | **без изменений** |
 
-Ориентировочный объём: ~120 строк кодека + ~150 строк тестов. Правок
-боевой модели нет.
+Примечание: в п. 13 чек-лист оставлен исходным; фактические результаты —
+в `docs/phase2_cp4_report.md`.
 
 Архитектурная развязка, которую нельзя нарушать:
 
@@ -324,6 +333,11 @@ World.step()                  ← ничего не знает про RL
 ## 12. Открытые вопросы
 
 ### 12.1. Изготовки не сбалансированы (блокирует смысл `SET_POSTURE`)
+
+> Обновление 2026-12-28: решено в CP4-B. Введены скорость
+> `MOVING 1.00 / DEFENSIVE 0.70 / PRONE 0.25` и скрытность
+> `DEFENSIVE 0.00 / PRONE 0.30`; `defense_bonus` не менялся. Текст ниже —
+> историческая постановка проблемы на 2026-12-10.
 
 В `simulation/combat.py` изготовка влияет только на входящие потери:
 
@@ -373,19 +387,26 @@ defense_bonus(MOVING)    = 0.0
 8. Кэш проходимости инвалидируется при динамической местности (CP5+) —
    нужен явный признак версии карты.
 
-## 13. Чек-лист приёмки CP4
+## 13. Чек-лист приёмки CP4 (выполнено 2026-12-28)
 
-- [ ] `size(50) == 5008`, `size(N) == 2*N*N + 8`.
-- [ ] Для любого `index` из `[0, size)` `decode` даёт `Action` либо
+- [x] `action_count(50) == 5008`, `action_count(N) == 2*N*N + 8` при K=4
+      (`action_count(20) == 808`; в тексте плана CP4.1 была опечатка 1608).
+- [x] Для любого `index` из `[0, size)` `decode_index` даёт `Action` либо
       `ValueError` **только** для незамаскированного слота `FIRE_AT`.
-- [ ] Множество декодированных действий при 4 контактах имеет мощность
+- [x] Множество декодированных действий при 4 контактах имеет мощность
       5 008 (дубликатов нет).
-- [ ] `mask(view)` всегда содержит `HOLD` и три изготовки.
-- [ ] При 0 контактах все `FIRE_AT` замаскированы; при этом
+- [x] `action_mask(view)` всегда содержит `HOLD` и три изготовки.
+- [x] При 0 контактах все `FIRE_AT` замаскированы; при этом
       `mask.sum() == 4 + 2 · (число проходимых клеток)` — константа 5 004
       верна только для полностью проходимой карты.
-- [ ] `mask` и наблюдение используют один и тот же порядок контактов.
-- [ ] Старый `discrete_size/encode_action/decode_action` не изменены.
-- [ ] `simulation/` не импортирует `environment/`.
-- [ ] Кодек не импортирует `gymnasium`, `stable_baselines3`, `ai`.
-- [ ] Скриптовый прогон и mirror-баланс не изменились.
+- [x] Маска и наблюдение используют один и тот же порядок контактов
+      (`visible_contacts()[:4]`), проверено тестом.
+- [x] Старый `discrete_size/encode_action/decode_action` не изменены
+      (`discrete_size(50) == 10004`).
+- [x] `simulation/` не импортирует `environment/`.
+- [x] Кодек не импортирует `gymnasium`, `stable_baselines3`, `ai`.
+- [x] Скриптовый mirror-баланс: CP4.4 (нейтрально) совпал с baseline;
+      CP4.5 — A 19/26/5, B 27/22/1, C 25/24/1 (отклонение ≤ 2 п.п.),
+      0 ошибок, 0 расхождений.
+
+Подробности — `docs/phase2_cp4_report.md`.

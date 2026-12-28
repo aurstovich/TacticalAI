@@ -42,6 +42,11 @@ class SimConfig:
     hold_radius: float = 2.5
     hold_ticks: int = 8
     share_contacts: bool = False
+    posture_speed_moving: float = 1.0
+    posture_speed_defensive: float = 1.0
+    posture_speed_prone: float = 1.0
+    posture_concealment_defensive: float = 0.0
+    posture_concealment_prone: float = 0.0
 
     def __post_init__(self) -> None:
         self._validate()
@@ -71,6 +76,18 @@ class SimConfig:
             "rout_morale_threshold",
             "low_ammo_ratio",
         ):
+            value = getattr(self, name)
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name}={value} должен быть в диапазоне 0..1")
+        for name in (
+            "posture_speed_moving",
+            "posture_speed_defensive",
+            "posture_speed_prone",
+        ):
+            value = getattr(self, name)
+            if not 0.05 <= value <= 1.0:
+                raise ValueError(f"{name}={value} должен быть в диапазоне 0.05..1.0")
+        for name in ("posture_concealment_defensive", "posture_concealment_prone"):
             value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name}={value} должен быть в диапазоне 0..1")

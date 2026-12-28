@@ -23,5 +23,10 @@
   "low_ammo_ratio": 0.15,
   "hold_radius": 2.5,
   "hold_ticks": 8,
-  "share_contacts": false
+  "share_contacts": false,
+  "posture_speed_moving": 1.0,
+  "posture_speed_defensive": 1.0,
+  "posture_speed_prone": 1.0,
+  "posture_concealment_defensive": 0.0,
+  "posture_concealment_prone": 0.0
 }

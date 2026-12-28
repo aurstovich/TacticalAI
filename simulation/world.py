@@ -351,6 +351,14 @@ class World:
         if retreat:
             squad.posture = Posture.MOVING
 
+    def _posture_speed(self, posture: Posture) -> float:
+        """Множитель скорости по изготовке (нейтральные значения — 1.0)."""
+        if posture is Posture.DEFENSIVE:
+            return self.config.posture_speed_defensive
+        if posture is Posture.PRONE:
+            return self.config.posture_speed_prone
+        return self.config.posture_speed_moving
+
     def _move_squads(self) -> set[str]:
         moving: set[str] = set()
         for squad in self.squads.values():
@@ -362,6 +370,7 @@ class World:
             terrain = self.map.properties_at(squad.position)
             if terrain.move_cost > 0:
                 speed /= max(terrain.move_cost, 0.25)
+            speed *= self._posture_speed(squad.posture)
             travelled = self._advance_along_path(squad, speed)
             if travelled > 0.0:
                 moving.add(squad.id)

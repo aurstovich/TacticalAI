@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from simulation.actions import Posture
 from simulation.config import SimConfig
 from simulation.map import GameMap
 from simulation.terrain import properties
@@ -123,28 +124,57 @@ def has_line_of_sight(game_map: GameMap, a, b, config: SimConfig) -> bool:
     return los_obstruction(game_map, a, b) < config.los_block_threshold
 
 
-def detection_range(game_map: GameMap, observer_pos, target_pos, config: SimConfig) -> float:
+def _posture_concealment(posture: Posture | None, config: SimConfig) -> float:
+    """Скрытность цели от её изготовки (None и MOVING — без бонуса)."""
+    if posture is Posture.DEFENSIVE:
+        return config.posture_concealment_defensive
+    if posture is Posture.PRONE:
+        return config.posture_concealment_prone
+    return 0.0
+
+
+def detection_range(
+    game_map: GameMap,
+    observer_pos,
+    target_pos,
+    config: SimConfig,
+    *,
+    target_posture: Posture | None = None,
+) -> float:
     """Дистанция, на которой наблюдатель может заметить цель.
 
     Цель в лесу/здании видна только вблизи (concealment), наблюдатель в лесу
-    или здании видит хуже (observer_penalty).
+    или здании видит хуже (observer_penalty). Изготовка цели (target_posture)
+    дополнительно снижает дальность: лежащий заметен хуже, чем идущий.
+    Без параметра поведение прежнее.
     """
     target_props = game_map.properties_at(target_pos)
     observer_props = game_map.properties_at(observer_pos)
-    return config.vision_range * (1.0 - target_props.concealment) * (
-        1.0 - observer_props.observer_penalty
+    posture_concealment = _posture_concealment(target_posture, config)
+    return (
+        config.vision_range
+        * (1.0 - target_props.concealment)
+        * (1.0 - observer_props.observer_penalty)
+        * (1.0 - posture_concealment)
     )
 
 
 def can_detect(
-    game_map: GameMap, observer_pos, target_pos, config: SimConfig
+    game_map: GameMap,
+    observer_pos,
+    target_pos,
+    config: SimConfig,
+    *,
+    target_posture: Posture | None = None,
 ) -> bool:
     """Может ли наблюдатель обнаружить цель в данной точке."""
     distance = math.dist(
         (float(observer_pos[0]), float(observer_pos[1])),
         (float(target_pos[0]), float(target_pos[1])),
     )
-    if distance > detection_range(game_map, observer_pos, target_pos, config):
+    if distance > detection_range(
+        game_map, observer_pos, target_pos, config, target_posture=target_posture
+    ):
         return False
     return has_line_of_sight(game_map, observer_pos, target_pos, config)
 
@@ -159,7 +189,8 @@ def update_contacts(
 ) -> list[str]:
     """Обновить контакты наблюдателя. Возвращает id впервые замеченных.
 
-    observer и targets — объекты с полями id/side/position/state.
+    observer и targets — объекты с полями id/side/position/state
+    (и необязательным posture — изготовка цели).
     Функция не знает о классах отделений, чтобы не создавать цикл импортов.
     """
     seen_now: set[str] = set()
@@ -171,7 +202,13 @@ def update_contacts(
             continue
         if getattr(target, "is_destroyed", False):
             continue
-        if not can_detect(game_map, observer.position, target.position, config):
+        if not can_detect(
+            game_map,
+            observer.position,
+            target.position,
+            config,
+            target_posture=getattr(target, "posture", None),
+        ):
             continue
         seen_now.add(target.id)
         noisy_strength = float(target.combat_power) * float(rng.normal(1.0, 0.12))

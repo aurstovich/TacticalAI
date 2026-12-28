@@ -244,3 +244,42 @@ def test_contact_strength_estimate_is_noisy(config):
     assert estimate >= 0.0
     # Оценка близка к истинной силе, но не обязана совпадать точно.
     assert estimate == pytest.approx(red.combat_power, rel=0.6)
+
+
+# --- CP4.4: изготовка цели в обнаружении (нейтральный режим) ----------------
+
+
+def test_detection_range_old_call_unchanged_by_posture():
+    from simulation.actions import Posture
+
+    neutral = SimConfig.load().with_overrides(
+        posture_concealment_defensive=0.0,
+        posture_concealment_prone=0.0,
+    )
+    game_map = GameMap.from_rows(OPEN_ROWS)
+    base = detection_range(game_map, (5, 15), (10, 15), neutral)
+    assert base == pytest.approx(neutral.vision_range)
+    assert detection_range(game_map, (5, 15), (10, 15), neutral, target_posture=None) == base
+    for posture in (Posture.MOVING, Posture.DEFENSIVE, Posture.PRONE):
+        value = detection_range(game_map, (5, 15), (10, 15), neutral, target_posture=posture)
+        assert value == base
+
+
+def test_update_contacts_neutral_posture_detects_same(config):
+    from simulation.actions import Posture
+
+    neutral = config.with_overrides(
+        posture_concealment_defensive=0.0,
+        posture_concealment_prone=0.0,
+    )
+    game_map = GameMap.from_rows(OPEN_ROWS)
+    # 13 клеток: цель видна в нейтральном режиме при любой изготовке.
+    blue, red = make_pair(neutral, blue_pos=(5.0, 15.0), red_pos=(18.0, 15.0))
+    for posture in (Posture.MOVING, Posture.DEFENSIVE, Posture.PRONE):
+        blue.contacts.clear()
+        red.posture = posture
+        first_seen = update_contacts(
+            blue, [blue, red], game_map, neutral, tick=1, rng=np.random.default_rng(1)
+        )
+        assert first_seen == ["red-1"]
+        assert "red-1" in blue.contacts

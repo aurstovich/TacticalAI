@@ -176,3 +176,54 @@ def test_movement_never_enters_obstacle(config):
     for _ in range(120):
         world.step({"blue-1": Action.move_to((45.0, 25.0))})
         assert world.map.is_passable(world.map.cell_of(squad.position))
+
+
+def test_neutral_posture_speeds_do_not_change_movement(config):
+    """CP4.4: при нейтральных коэффициентах изготовка не влияет на движение."""
+    from simulation.actions import Action, Posture
+    from simulation.scenarios import build_scenario
+
+    neutral = config.with_overrides(
+        map_size=30,
+        posture_speed_moving=1.0,
+        posture_speed_defensive=1.0,
+        posture_speed_prone=1.0,
+        posture_concealment_defensive=0.0,
+        posture_concealment_prone=0.0,
+    )
+    travelled: dict[Posture, float] = {}
+    for posture in (Posture.MOVING, Posture.DEFENSIVE, Posture.PRONE):
+        world = build_scenario("symmetric", seed=1, config=neutral)
+        squad = world.squads["blue-1"]
+        start_x = float(squad.position[0])
+        world.step({"blue-1": Action.set_posture(posture)})
+        world.step({"blue-1": Action.move_to((20.0, 15.0))})
+        for _ in range(4):
+            world.step({})
+        travelled[posture] = float(squad.position[0]) - start_x
+    assert travelled[Posture.MOVING] > 0.0
+    assert travelled[Posture.DEFENSIVE] == pytest.approx(travelled[Posture.MOVING], abs=1e-12)
+    assert travelled[Posture.PRONE] == pytest.approx(travelled[Posture.MOVING], abs=1e-12)
+
+
+def test_posture_speed_config_validation(config):
+    from simulation.config import SimConfig
+
+    for field_name in ("posture_speed_moving", "posture_speed_defensive", "posture_speed_prone"):
+        with pytest.raises(ValueError):
+            config.with_overrides(**{field_name: 0.01})
+        with pytest.raises(ValueError):
+            config.with_overrides(**{field_name: 1.01})
+    for field_name in ("posture_concealment_defensive", "posture_concealment_prone"):
+        with pytest.raises(ValueError):
+            config.with_overrides(**{field_name: -0.1})
+        with pytest.raises(ValueError):
+            config.with_overrides(**{field_name: 1.1})
+    # Граничные значения допустимы.
+    boundary = config.with_overrides(
+        posture_speed_prone=0.05,
+        posture_speed_defensive=1.0,
+        posture_concealment_prone=1.0,
+    )
+    assert boundary.posture_speed_prone == 0.05
+    assert isinstance(SimConfig(), SimConfig)

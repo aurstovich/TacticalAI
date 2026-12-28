@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import pathlib
 import subprocess
 import sys
@@ -12,6 +13,25 @@ import pytest
 from ai.director import Director, default_policies
 from runner import run_scenario
 from simulation.scenarios import build_scenario
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    """Запустить main.py отдельным процессом с гарантированно UTF-8 выводом.
+
+    На Windows дочерний процесс при перенаправленном stdout пишет кириллицу
+    в кодировке локали (cp1251), а тест читает вывод как UTF-8. Поэтому
+    кодировка задаётся явно через окружение, а не зависит от настроек машины.
+    """
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, "-X", "utf8", "main.py", *args],
+        cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
 
 
 def test_simulation_imports_without_pygame():
@@ -105,26 +125,12 @@ def test_scenario_module_imports_no_gui():
 
 
 def test_cli_headless_exit_code(config):
-    root = pathlib.Path(__file__).resolve().parent.parent
-    result = subprocess.run(
-        [sys.executable, "main.py", "--headless", "--scenario", "A", "--seed", "5"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
+    result = _run_cli("--headless", "--scenario", "A", "--seed", "5")
     assert result.returncode == 0, result.stderr
     assert "Итог:" in result.stdout
 
 
 def test_cli_list_scenarios():
-    root = pathlib.Path(__file__).resolve().parent.parent
-    result = subprocess.run(
-        [sys.executable, "main.py", "--list-scenarios"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
+    result = _run_cli("--list-scenarios")
     assert result.returncode == 0
     assert "Открытая местность" in result.stdout

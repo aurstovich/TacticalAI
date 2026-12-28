@@ -6,6 +6,11 @@
 информации о противнике и чёткое разделение слоёв**. Нейросетей и зависимостей
 от RL-библиотек на этом этапе нет.
 
+> **Статус.** Реализованная часть соответствует Phase 1 + CP1 (199 быстрых
+> тестов). Проектирование Phase 2 (CP4: пространство `Discrete(5008)`, маска
+> действий, механика изготовок) зафиксировано в `docs\phase2_*.md`, но в коде
+> ещё не начато.
+
 ---
 
 ## Что реализовано
@@ -140,7 +145,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-└── tests\                      168 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline и проектные документы Phase 2
+└── tests\                      199 быстрых + 7 медленных тестов
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -207,9 +213,12 @@ vector = observe(world.view_for("blue-1"))   # shape (57,), dtype float32
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 168 быстрых
-.\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
+.\.venv\Scripts\python.exe -m pytest -q              # 199 быстрых (~60 с)
+.\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий (~55 с)
 ```
+
+CLI-тесты сами задают UTF-8 дочернему процессу, поэтому зелёный прогон не
+зависит от `PYTHONIOENCODING` в окружении.
 
 Что покрыто: генерация карты и воспроизводимость по seed, A* и движение,
 таблица обнаружения (здания и препятствия закрывают обзор, лес — частично,
@@ -253,9 +262,21 @@ headless-импорт без pygame, зеркальная симметрия с�
 
 ## Куда двигаться дальше (Phase 2)
 
-1. Обернуть `World` в Gymnasium-среду: `reset(seed)`, `step(action)`,
+Проектные документы Phase 2 лежат в `docs\`:
+
+- `phase2_decisions.md` — принятые решения CP4 (кодек, маска, изготовки, frame-skip);
+- `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
+- `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
+- `phase2_cp4_implementation_plan.md` — план реализации CP4 (ещё не начат);
+- `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
+  `phase2_baseline.md` — аудиты и замеры baseline.
+
+Планируемые шаги:
+
+1. Реализовать CP4: `environment\action_space.py` (`Discrete(5008)`, `action_mask`,
+   `passable_cells`) и механику изготовок (`SimConfig`, `World`, `detection.py`).
+2. Обернуть `World` в Gymnasium-среду: `reset(seed)`, `step(action)`,
    наблюдение из `observe(view)`, награда из изменения исхода и потерь.
-2. Заменить `ScriptedCommander` на PPO-политику; сравнение с ботом как baseline.
-3. Добавить обмен контактами между своими отделениями с задержкой.
-4. Расширить пространство действий (позиции укрытий, секторы огня).
+3. Заменить `ScriptedCommander` на PPO-политику; сравнение с ботом как baseline.
+4. Добавить обмен контактами между своими отделениями с задержкой.
 5. Ввести шум обнаружения и неполную информацию о силе противника.

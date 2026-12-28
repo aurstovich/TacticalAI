@@ -43,10 +43,10 @@ class SimConfig:
     hold_ticks: int = 8
     share_contacts: bool = False
     posture_speed_moving: float = 1.0
-    posture_speed_defensive: float = 1.0
-    posture_speed_prone: float = 1.0
+    posture_speed_defensive: float = 0.7
+    posture_speed_prone: float = 0.25
     posture_concealment_defensive: float = 0.0
-    posture_concealment_prone: float = 0.0
+    posture_concealment_prone: float = 0.3
 
     def __post_init__(self) -> None:
         self._validate()

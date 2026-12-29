@@ -32,6 +32,15 @@ from environment.action_space import (
     passable_cells,
 )
 from environment.observations import observation_size, observe
+from environment.rewards import (
+    DEFAULT_CASUALTY_WEIGHT,
+    DEFAULT_DRAW_REWARD,
+    DEFAULT_LOSS_REWARD,
+    DEFAULT_WIN_REWARD,
+    RewardBreakdown,
+    RewardConfig,
+    RewardModel,
+)
 from simulation.actions import Action, ActionType
 from simulation.config import SimConfig
 from simulation.scenarios import build_scenario
@@ -45,11 +54,10 @@ EARLY_BREAK_REJECTED_ACTION = "rejected_action"
 EARLY_BREAK_DONE = "done"
 EARLY_BREAK_TRUNCATED = "truncated"
 
-# Награда за эпизод и штраф/бонус за потери (на тик, суммируется по кадру).
-WIN_REWARD = 1.0
-DRAW_REWARD = 0.0
-LOSS_REWARD = -1.0
-DEFAULT_CASUALTY_WEIGHT = 0.05
+# Реэкспорт констант награды по умолчанию (CP2-совместимость; CP3 — RewardConfig).
+WIN_REWARD = DEFAULT_WIN_REWARD
+DRAW_REWARD = DEFAULT_DRAW_REWARD
+LOSS_REWARD = DEFAULT_LOSS_REWARD
 
 
 def _other_side(side: Side) -> Side:
@@ -76,7 +84,8 @@ class TacticalEnv(gym.Env):
         frame_skip: int | None = None,
         max_ticks: int | None = None,
         opponent_sources: dict[str, ActionSource] | None = None,
-        casualty_weight: float = DEFAULT_CASUALTY_WEIGHT,
+        casualty_weight: float | None = None,
+        reward_config: RewardConfig | None = None,
     ) -> None:
         super().__init__()
         self.config = config if config is not None else SimConfig.load()
@@ -87,7 +96,19 @@ class TacticalEnv(gym.Env):
         )
         if self.frame_skip < 1:
             raise ValueError("frame_skip должен быть >= 1")
-        self.casualty_weight = float(casualty_weight)
+        if reward_config is not None and casualty_weight is not None:
+            raise ValueError(
+                "нельзя задавать одновременно reward_config и casualty_weight"
+            )
+        if reward_config is None:
+            weight = (
+                DEFAULT_CASUALTY_WEIGHT
+                if casualty_weight is None
+                else float(casualty_weight)
+            )
+            reward_config = RewardConfig(casualty_weight=weight)
+        self.reward_config = reward_config
+        self.reward_model = RewardModel(reward_config)
 
         self.world: World = build_scenario(
             scenario_id,
@@ -123,6 +144,11 @@ class TacticalEnv(gym.Env):
         self._passable: np.ndarray | None = None
         self._done = False
 
+    @property
+    def casualty_weight(self) -> float:
+        """Вес потерь из текущей RewardConfig (обратная совместимость с CP2)."""
+        return float(self.reward_config.casualty_weight)
+
     # --- Gymnasium API -----------------------------------------------------
 
     def reset(
@@ -150,6 +176,7 @@ class TacticalEnv(gym.Env):
             "rejected_actions": {},
             "decision_tick": int(self.world.tick),
             "outcome": self.world.outcome.label,
+            "reward_breakdown": RewardBreakdown().to_dict(),
         }
         return observation, info
 
@@ -174,12 +201,13 @@ class TacticalEnv(gym.Env):
         enemy_side = _other_side(own_side)
         own_casualties = self._casualties(own_side)
         enemy_casualties = self._casualties(enemy_side)
+        hold_progress = int(self.world.hold_progress.get(self.squad_id, 0))
 
         ticks = 0
         reasons: list[str] = []
         events: list[str] = []
         rejected: dict[str, list[str]] = {}
-        reward = 0.0
+        breakdown = RewardBreakdown()
         result = None
 
         while ticks < self.frame_skip:
@@ -192,10 +220,15 @@ class TacticalEnv(gym.Env):
 
             own_now = self._casualties(own_side)
             enemy_now = self._casualties(enemy_side)
-            reward += (
-                (enemy_now - enemy_casualties) - (own_now - own_casualties)
-            ) * self.casualty_weight
+            hold_now = int(self.world.hold_progress.get(self.squad_id, 0))
+            breakdown = breakdown + self.reward_model.tick_breakdown(
+                own_casualties_delta=own_now - own_casualties,
+                enemy_casualties_delta=enemy_now - enemy_casualties,
+                hold_progress_delta=hold_now - hold_progress,
+                ticks=1,
+            )
             own_casualties, enemy_casualties = own_now, enemy_now
+            hold_progress = hold_now
 
             current_view = self.world.view_for(self.squad_id)
             current_ids = {
@@ -220,9 +253,12 @@ class TacticalEnv(gym.Env):
 
         assert result is not None
         if result.done:
-            reward += self._terminal_reward(own_side)
+            breakdown = breakdown + self.reward_model.terminal_breakdown(
+                self.world.outcome, own_side
+            )
             self._done = True
 
+        reward = float(breakdown.total)
         observation = observe(self.world.view_for(self.squad_id))
         info = {
             "ticks": ticks,
@@ -231,8 +267,9 @@ class TacticalEnv(gym.Env):
             "rejected_actions": rejected,
             "decision_tick": decision_tick,
             "outcome": self.world.outcome.label,
+            "reward_breakdown": breakdown.to_dict(),
         }
-        return observation, float(reward), bool(result.terminated), bool(result.truncated), info
+        return observation, reward, bool(result.terminated), bool(result.truncated), info
 
     def action_masks(self) -> np.ndarray:
         """Булева маска допустимых действий (5 008) для управляемого отделения."""
@@ -275,15 +312,3 @@ class TacticalEnv(gym.Env):
             for squad in self.world.squads.values()
             if squad.side is side
         )
-
-    def _terminal_reward(self, own_side: Side) -> float:
-        if self.world.outcome is Outcome.DRAW:
-            return DRAW_REWARD
-        if self.world.outcome is Outcome.ONGOING:
-            return 0.0
-        winner = (
-            Side.FRIENDLY
-            if self.world.outcome is Outcome.FRIENDLY_WIN
-            else Side.ENEMY
-        )
-        return WIN_REWARD if winner is own_side else LOSS_REWARD

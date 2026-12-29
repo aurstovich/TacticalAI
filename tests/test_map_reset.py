@@ -107,7 +107,7 @@ def test_env_reset_seed_regenerates_map_and_updates_mask(config):
     mask2 = env.action_masks().copy()
     assert not np.array_equal(grid1, grid2)
     assert env.world.seed == 2
-    assert obs2.shape == (57,)
+    assert obs2.shape == (env.observation_space.shape[0],)
     # Маска и проходимость построены по новой карте, а не по кэшу прошлого эпизода.
     view2 = env.world.view_for("blue-1")
     assert np.array_equal(mask2, action_mask(view2))

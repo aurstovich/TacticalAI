@@ -23,9 +23,12 @@ from simulation.view import SquadView
 def test_observe_signature_takes_only_view():
     signature = inspect.signature(observe)
     parameters = list(signature.parameters)
-    assert parameters == ["view"]
+    # CP6: observe(view, version=1, *, contact_slots=None); по умолчанию v1.
+    assert parameters[:2] == ["view", "version"]
+    assert set(parameters) <= {"view", "version", "contact_slots"}
     annotation = signature.parameters["view"].annotation
     assert annotation in (SquadView, "SquadView")
+    assert signature.parameters["version"].default == 1
 
 
 def test_observations_module_does_not_import_world():

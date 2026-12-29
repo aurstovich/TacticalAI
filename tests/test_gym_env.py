@@ -23,7 +23,7 @@ from environment.gym_env import (
     WIN_REWARD,
     TacticalEnv,
 )
-from environment.observations import observation_size, observe
+from environment.observations import observation_size, observation_spec, observe
 from simulation.actions import Posture
 from simulation.scenarios import build_scenario
 from simulation.units import SoldierStatus, SquadState
@@ -32,6 +32,16 @@ from simulation.world import Outcome
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIRE_BASE = 5004
 POSTURE_BASE = 2501
+# CP6: TacticalEnv по умолчанию использует observation v2 (352 признака).
+OBSERVATION_V2_SIZE = observation_size(2)
+assert OBSERVATION_V2_SIZE == 352
+# Контактный блок v1/v2 расположен в первых 57 признаках; вычисляем смещение
+# по раскладке v1, чтобы не дублировать магическое число.
+CONTACT_START = sum(
+    size
+    for name, size in observation_spec(1)["layout"].items()
+    if name != "contacts"
+)
 
 
 def move_index(x: int, y: int, map_size: int = 50) -> int:
@@ -50,21 +60,32 @@ def place_squad(env, squad_id, position):
 # --- Gymnasium-интерфейс и reset --------------------------------------------
 
 
+def test_gymnasium_env_checker_accepts_v2(config):
+    from gymnasium.utils.env_checker import check_env
+
+    env = TacticalEnv("A", seed=1, config=config, observation_version=2)
+    env.action_space.seed(0)
+    check_env(env, skip_render_check=True)
+
+
 def test_spaces_match_codec_and_observation(config):
     env = TacticalEnv("A", seed=1, config=config)
     assert isinstance(env.action_space, gym.spaces.Discrete)
     assert env.action_space.n == action_count(50) == 5008
     assert isinstance(env.observation_space, gym.spaces.Box)
-    assert env.observation_space.shape == (observation_size(),) == (57,)
+    assert env.observation_space.shape == (OBSERVATION_V2_SIZE,) == (352,)
     assert env.observation_space.dtype == np.float32
     assert np.all(env.observation_space.low == -1.0)
     assert np.all(env.observation_space.high == 1.0)
+    assert env.observation_version == 2
+    assert env.observation_spec["version"] == 2
+    assert env.observation_spec["shape"] == (352,)
 
 
 def test_reset_returns_valid_observation_and_info(config):
     env = make_env(config)
     obs, info = env.reset(seed=3)
-    assert obs.shape == (57,)
+    assert obs.shape == (OBSERVATION_V2_SIZE,)
     assert obs.dtype == np.float32
     assert np.all(np.isfinite(obs))
     assert np.all((obs >= -1.0) & (obs <= 1.0))
@@ -76,7 +97,7 @@ def test_reset_returns_valid_observation_and_info(config):
     assert info["early_break"] == ()
     assert info["decision_tick"] == 0
     obs2, reward, terminated, truncated, step_info = env.step(0)
-    assert obs2.shape == (57,)
+    assert obs2.shape == (OBSERVATION_V2_SIZE,)
     assert not terminated and not truncated
     assert "ticks" in step_info
 
@@ -84,7 +105,7 @@ def test_reset_returns_valid_observation_and_info(config):
 def test_reset_accepts_options(config):
     env = make_env(config)
     obs, info = env.reset(seed=5, options={})
-    assert obs.shape == (57,)
+    assert obs.shape == (OBSERVATION_V2_SIZE,)
     assert info["decision_tick"] == 0
 
 
@@ -125,12 +146,12 @@ def test_invalid_constructor_arguments(config):
 def test_env_steps_on_all_scenarios(scenario_id, config):
     env = TacticalEnv(scenario_id, seed=2, config=config)
     obs, _ = env.reset(seed=2)
-    assert obs.shape == (57,)
+    assert obs.shape == (OBSERVATION_V2_SIZE,)
     mask = env.action_masks()
     assert mask.shape == (5008,)
     assert mask.dtype == bool
     obs, reward, terminated, truncated, info = env.step(0)
-    assert obs.shape == (57,)
+    assert obs.shape == (OBSERVATION_V2_SIZE,)
     assert 1 <= info["ticks"] <= env.frame_skip
     assert isinstance(reward, float)
     assert isinstance(terminated, bool) and isinstance(truncated, bool)
@@ -166,7 +187,16 @@ def test_full_frame_and_info_keys(config):
     assert info["rejected_actions"] == {}
     assert reward == 0.0
     assert not terminated and not truncated
-    assert np.array_equal(obs, observe(env.world.view_for("blue-1")))
+    assert np.array_equal(
+        obs,
+        observe(
+            env.world.view_for("blue-1"),
+            version=2,
+            contact_slots=env.contact_slots.slot_contacts(
+                env.world.view_for("blue-1")
+            ),
+        ),
+    )
     # Второй шаг принимает решение уже на тике 5.
     _, _, _, _, info2 = env.step(0)
     assert info2["decision_tick"] == 5
@@ -217,7 +247,7 @@ def test_fire_at_repeats_every_tick(config):
     obs, _, _, _, info = env.step(0)
     assert info["ticks"] == 1
     assert info["early_break"] == (EARLY_BREAK_NEW_CONTACT,)
-    assert obs[-28] == pytest.approx(1.0)  # слот контакта 0 в наблюдении
+    assert obs[CONTACT_START] == pytest.approx(1.0)  # слот контакта 0 в наблюдении
     assert env.action_masks()[FIRE_BASE:].tolist() == [True, False, False, False]
 
     blue = env.world.squads["blue-1"]
@@ -251,7 +281,7 @@ def test_new_contact_breaks_frame_early_and_does_not_thrash(config):
     assert not terminated and not truncated
     assert info["ticks"] < env.frame_skip
     assert info["early_break"] == (EARLY_BREAK_NEW_CONTACT,)
-    assert obs[-28] == pytest.approx(1.0)
+    assert obs[CONTACT_START] == pytest.approx(1.0)
     assert [c.squad_id for c in env.world.view_for("blue-1").visible_contacts()] == ["red-1"]
 
     # Тот же контакт уже известен на следующем решении — дребезга нет.
@@ -519,7 +549,10 @@ def test_gymnasium_import_only_in_gym_env():
         assert "stable_baselines3" not in roots, path.name
         if "gymnasium" in roots:
             gym_files.add(path.name)
-    assert gym_files == {"gym_env.py"}
+    # CP7: gymnasium также импортирует environment/training_env.py
+    # (SeedStreamWrapper — gym.Wrapper для воспроизводимого потока seed).
+    assert "gym_env.py" in gym_files
+    assert gym_files <= {"gym_env.py", "training_env.py"}
 
 
 def test_gym_env_does_not_import_director():

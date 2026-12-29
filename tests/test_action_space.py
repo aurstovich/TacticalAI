@@ -420,6 +420,7 @@ def _imported_modules(path: pathlib.Path) -> set[str]:
 def test_action_space_imports_are_limited():
     allowed = {
         "__future__",
+        "collections.abc",
         "numpy",
         "simulation.actions",
         "simulation.terrain",
@@ -437,7 +438,10 @@ def test_environment_and_simulation_have_no_rl_imports():
     # CP2: gymnasium разрешён только слою environment и только в gym_env.py;
     # stable_baselines3 и pygame не импортируются нигде в этих пакетах.
     forbidden = {"stable_baselines3", "pygame"}
-    gym_allowed = {ROOT / "environment" / "gym_env.py"}
+    gym_allowed = {
+        ROOT / "environment" / "gym_env.py",
+        ROOT / "environment" / "training_env.py",  # CP7: SeedStreamWrapper (gym.Wrapper)
+    }
     for package in ("environment", "simulation", "ai"):
         for path in (ROOT / package).glob("*.py"):
             for module in _imported_modules(path):

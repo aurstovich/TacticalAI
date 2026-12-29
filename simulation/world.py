@@ -192,6 +192,7 @@ class World:
             objectives=self.objectives,
             hold_progress=self.hold_progress.get(squad.id, 0),
             spawn=self.spawns[squad.id],
+            max_ticks=self.max_ticks,
         )
 
     def truth_state(self) -> dict:

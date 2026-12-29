@@ -22,12 +22,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 
 from environment.actions import MAX_CONTACT_SLOTS
 from simulation.actions import Action, ActionType, Posture
 from simulation.terrain import TerrainType, properties
-from simulation.view import SquadView
+from simulation.view import ContactView, SquadView
 
 HOLD_INDEX = 0
 MOVE_BASE = 1
@@ -77,11 +79,35 @@ def _cell_position(cell: int, map_size: int) -> tuple[float, float]:
     return float(cell % map_size), float(cell // map_size)
 
 
-def decode_index(index: int, view: SquadView) -> Action:
+def _resolve_contact_slots(
+    view: SquadView,
+    contact_slots: Sequence[ContactView | None] | None,
+) -> tuple[ContactView | None, ...]:
+    """Порядок слотов контактов: явный (таблица CP6) или легаси по дистанции."""
+    if contact_slots is None:
+        contacts = tuple(view.visible_contacts()[:MAX_CONTACT_SLOTS])
+        return contacts + (None,) * (MAX_CONTACT_SLOTS - len(contacts))
+    slots = tuple(contact_slots)
+    if len(slots) != MAX_CONTACT_SLOTS:
+        raise ValueError(
+            f"contact_slots должен иметь длину {MAX_CONTACT_SLOTS}, "
+            f"получено {len(slots)}"
+        )
+    return slots
+
+
+def decode_index(
+    index: int,
+    view: SquadView,
+    *,
+    contact_slots: Sequence[ContactView | None] | None = None,
+) -> Action:
     """Раскодировать плоский индекс в Action.
 
     Индекс вне [0, action_count) или пустой слот FIRE_AT дают ValueError.
     Проходимость клетки декодер не проверяет: за допустимость отвечает маска.
+    ``contact_slots`` — упорядоченные слоты контактов (см. ContactSlotTable);
+    без него используется легаси-порядок ``visible_contacts()[:4]``.
     """
     map_size = int(view.map_size)
     index = int(index)
@@ -103,17 +129,24 @@ def decode_index(index: int, view: SquadView) -> Action:
         return Action.withdraw_to(_cell_position(index - withdraw_base, map_size))
 
     slot = index - fire_base
-    contacts = view.visible_contacts()
-    if slot >= len(contacts) or slot >= MAX_CONTACT_SLOTS:
+    contacts = _resolve_contact_slots(view, contact_slots)
+    contact = contacts[slot]
+    if contact is None:
         raise ValueError(f"FIRE_AT: нет видимого контакта в слоте {slot}")
-    return Action.fire_at(contacts[slot].squad_id)
+    return Action.fire_at(contact.squad_id)
 
 
-def encode_index(action: Action, view: SquadView) -> int:
+def encode_index(
+    action: Action,
+    view: SquadView,
+    *,
+    contact_slots: Sequence[ContactView | None] | None = None,
+) -> int:
     """Закодировать Action в канонический плоский индекс.
 
     Изготовка, переданная внутри MOVE_TO/HOLD, схемой не выражается и при
     кодировании игнорируется: для неё есть отдельный SET_POSTURE.
+    ``contact_slots`` задаёт порядок слотов FIRE_AT (по умолчанию легаси).
     """
     map_size = int(view.map_size)
     posture_base = _posture_base(map_size)
@@ -136,11 +169,11 @@ def encode_index(action: Action, view: SquadView) -> int:
             raise ValueError("WITHDRAW_TO требует target_pos")
         return withdraw_base + _cell_index(action.target_pos, map_size)
     if kind is ActionType.FIRE_AT:
-        contacts = view.visible_contacts()
-        for slot, contact in enumerate(contacts[:MAX_CONTACT_SLOTS]):
-            if contact.squad_id == action.target_squad:
+        contacts = _resolve_contact_slots(view, contact_slots)
+        for slot, contact in enumerate(contacts):
+            if contact is not None and contact.squad_id == action.target_squad:
                 return fire_base + slot
-        raise ValueError(f"цель {action.target_squad} отсутствует среди видимых контактов")
+        raise ValueError(f"цель {action.target_squad} отсутствует среди слотов контактов")
     raise ValueError(f"неизвестный тип действия: {kind!r}")
 
 
@@ -155,13 +188,19 @@ def passable_cells(view: SquadView) -> np.ndarray:
     return PASSABLE_BY_TERRAIN[grid.astype(np.intp)]
 
 
-def action_mask(view: SquadView, passable: np.ndarray | None = None) -> np.ndarray:
+def action_mask(
+    view: SquadView,
+    passable: np.ndarray | None = None,
+    *,
+    contact_slots: Sequence[ContactView | None] | None = None,
+) -> np.ndarray:
     """Маска допустимых действий длины action_count(view.map_size).
 
     HOLD и три изготовки валидны всегда; MOVE_TO/WITHDRAW_TO — проходимые
-    клетки; FIRE_AT — слот видимого контакта в пределах engage_range.
+    клетки; FIRE_AT — слот контакта в пределах engage_range.
     passable — заранее рассчитанная сетка passable_cells(view) (например,
     закэшированная на эпизод); без неё строится здесь же.
+    ``contact_slots`` — порядок слотов контактов (по умолчанию легаси).
     """
     map_size = int(view.map_size)
     posture_base = _posture_base(map_size)
@@ -186,9 +225,9 @@ def action_mask(view: SquadView, passable: np.ndarray | None = None) -> np.ndarr
     mask[MOVE_BASE:posture_base] = flat_passable
     mask[withdraw_base:fire_base] = flat_passable
 
-    contacts = view.visible_contacts()
+    contacts = _resolve_contact_slots(view, contact_slots)
     engage_range = view.config.engage_range
-    for slot, contact in enumerate(contacts[:MAX_CONTACT_SLOTS]):
-        if contact.distance_to(view.position) <= engage_range:
+    for slot, contact in enumerate(contacts):
+        if contact is not None and contact.distance_to(view.position) <= engage_range:
             mask[fire_base + slot] = True
     return mask

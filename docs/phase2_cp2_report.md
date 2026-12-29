@@ -77,6 +77,9 @@ TacticalEnv(
   флаг завершения.
 - Возвращает `(observation, info)`; `observation` — `np.ndarray(57,)`
   `float32` в `[-1, 1]` из `observe(world.view_for(squad_id))`.
+  **CP6:** по умолчанию среда теперь использует Observation v2
+  (`np.ndarray(352,)`, `observation_version=2`); `observation_version=1`
+  возвращает прежние 57 — см. `docs/phase2_cp6_report.md`.
 - `info` при сбросе содержит те же ключи, что и `step`, со значениями
   `ticks=0`, `early_break=()`, `events=[]`, `rejected_actions={}`,
   `decision_tick=0`, `outcome`.

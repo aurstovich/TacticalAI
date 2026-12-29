@@ -1,4 +1,4 @@
-"""Gymnasium-среда TacticalAI (CP2).
+"""Gymnasium-среда TacticalAI (CP2, CP5, CP6).
 
 Один шаг среды — один цикл принятия решения, а не один тик `World`:
 индекс действия декодируется кодеком CP4, затем `World.step()` крутится
@@ -15,7 +15,13 @@
 
 Противники по умолчанию управляются скриптовой политикой через
 `ScriptedActionSource` (P-10). Политика агента получает только наблюдение
-`observe(view)` и маску `action_masks()`; `Director` не используется.
+(CP6: версия 2 по умолчанию, 352 признака) и маску `action_masks()`;
+`Director` не используется.
+
+CP6: среда владеет `ContactSlotTable` (стабильные слоты контактов 0..3 на
+эпизод). Таблица обновляется в моменты формирования наблюдения и маски, а
+один и тот же порядок слотов передаётся в `observe`, `action_mask`,
+`decode_index`, `encode_index`.
 """
 
 from __future__ import annotations
@@ -31,7 +37,13 @@ from environment.action_space import (
     decode_index,
     passable_cells,
 )
-from environment.observations import observation_size, observe
+from environment.contact_slots import ContactSlotTable
+from environment.observations import (
+    OBSERVATION_VERSION,
+    observation_size,
+    observation_spec,
+    observe,
+)
 from environment.rewards import (
     DEFAULT_CASUALTY_WEIGHT,
     DEFAULT_DRAW_REWARD,
@@ -68,8 +80,14 @@ class TacticalEnv(gym.Env):
     """Дискретная среда боя «отделение против отделения».
 
     Пространство действий — `Discrete(action_count(map_size))` (5 008 для
-    карты 50×50), наблюдение — `Box(-1, 1, (57,), float32)`. Маска допустимых
-    действий доступна через `action_masks()` (контракт `sb3-contrib`).
+    карты 50×50). Наблюдение — `Box(-1, 1, (352,), float32)` по умолчанию
+    (observation v2, CP6); при `observation_version=1` — `(57,)`. Маска
+    допустимых действий доступна через `action_masks()` (контракт
+    `sb3-contrib`).
+
+    `world` позволяет передать заранее собранный (в т.ч. мультиотрядный)
+    World для тестов/кастомных сценариев; тогда `scenario_id`, `config` и
+    `max_ticks` берутся из него.
     """
 
     metadata = {"render_modes": []}
@@ -86,10 +104,23 @@ class TacticalEnv(gym.Env):
         opponent_sources: dict[str, ActionSource] | None = None,
         casualty_weight: float | None = None,
         reward_config: RewardConfig | None = None,
+        observation_version: int = OBSERVATION_VERSION,
+        world: World | None = None,
     ) -> None:
         super().__init__()
-        self.config = config if config is not None else SimConfig.load()
-        self.scenario_id = scenario_id
+        if world is not None:
+            self.world = world
+            self.config = world.config
+            self.scenario_id = str(getattr(world, "scenario_id", scenario_id))
+        else:
+            self.config = config if config is not None else SimConfig.load()
+            self.scenario_id = scenario_id
+            self.world = build_scenario(
+                scenario_id,
+                seed=seed,
+                config=self.config,
+                max_ticks=max_ticks,
+            )
         self.squad_id = squad_id
         self.frame_skip = int(
             self.config.decision_interval if frame_skip is None else frame_skip
@@ -110,14 +141,8 @@ class TacticalEnv(gym.Env):
         self.reward_config = reward_config
         self.reward_model = RewardModel(reward_config)
 
-        self.world: World = build_scenario(
-            scenario_id,
-            seed=seed,
-            config=self.config,
-            max_ticks=max_ticks,
-        )
         if squad_id not in self.world.squads:
-            raise ValueError(f"нет отделения {squad_id!r} в сценарии {scenario_id!r}")
+            raise ValueError(f"нет отделения {squad_id!r} в мире")
 
         other_ids = [sid for sid in self.world.squads if sid != squad_id]
         if opponent_sources is None:
@@ -132,13 +157,17 @@ class TacticalEnv(gym.Env):
                     raise ValueError(f"неизвестное отделение противника: {sid!r}")
             self.opponent_sources = dict(opponent_sources)
 
+        # observation_spec проверяет версию (ValueError для неизвестной/нечисловой).
+        self.observation_spec = observation_spec(observation_version)
+        self.observation_version = int(self.observation_spec["version"])
         self.action_space = spaces.Discrete(action_count(self.config.map_size))
         self.observation_space = spaces.Box(
             low=-1.0,
             high=1.0,
-            shape=(observation_size(),),
+            shape=(observation_size(self.observation_version),),
             dtype=np.float32,
         )
+        self.contact_slots = ContactSlotTable()
 
         self._known_contacts: set[str] = set()
         self._passable: np.ndarray | None = None
@@ -165,10 +194,16 @@ class TacticalEnv(gym.Env):
         self._known_contacts = set()
         self._passable = None
         self._done = False
+        self.contact_slots.reset()
 
         view = self.world.view_for(self.squad_id)
         self._passable = passable_cells(view)
-        observation = observe(view)
+        slots = self._sync_contact_slots(view)
+        observation = observe(
+            view,
+            version=self.observation_version,
+            contact_slots=slots,
+        )
         info = {
             "ticks": 0,
             "early_break": (),
@@ -189,7 +224,8 @@ class TacticalEnv(gym.Env):
 
         decision_tick = int(self.world.tick)
         decision_view = self.world.view_for(self.squad_id)
-        decoded = decode_index(action, decision_view)
+        decision_slots = self._sync_contact_slots(decision_view)
+        decoded = decode_index(action, decision_view, contact_slots=decision_slots)
 
         # Известные контакты на момент данного решения (источник — SquadView).
         self._known_contacts = {
@@ -259,7 +295,13 @@ class TacticalEnv(gym.Env):
             self._done = True
 
         reward = float(breakdown.total)
-        observation = observe(self.world.view_for(self.squad_id))
+        final_view = self.world.view_for(self.squad_id)
+        final_slots = self._sync_contact_slots(final_view)
+        observation = observe(
+            final_view,
+            version=self.observation_version,
+            contact_slots=final_slots,
+        )
         info = {
             "ticks": ticks,
             "early_break": tuple(reasons),
@@ -276,9 +318,15 @@ class TacticalEnv(gym.Env):
         view = self.world.view_for(self.squad_id)
         if self._passable is None:
             self._passable = passable_cells(view)
-        return action_mask(view, passable=self._passable)
+        slots = self._sync_contact_slots(view)
+        return action_mask(view, passable=self._passable, contact_slots=slots)
 
     # --- внутренние помощники ---------------------------------------------
+
+    def _sync_contact_slots(self, view):
+        """Обновить таблицу слотов по снимку и вернуть упорядоченные слоты."""
+        self.contact_slots.update(view)
+        return self.contact_slots.slot_contacts(view)
 
     def _collect_opponent_actions(self) -> dict[str, Action]:
         actions: dict[str, Action] = {}

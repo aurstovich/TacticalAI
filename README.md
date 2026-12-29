@@ -1,4 +1,4 @@
-# Tactical AI — Phase 1 + Phase 2 (CP2–CP5)
+# Tactical AI — Phase 1 + Phase 2 (CP2–CP6)
 
 Двумерная тактическая симуляция боя «отделение против отделения» на сетке 50×50.
 Проект — фундамент для последующего обучения с подкреплением (Gymnasium + PPO),
@@ -6,16 +6,18 @@
 информации о противнике и чёткое разделение слоёв**. Обучения (PPO/SB3) пока
 нет; для среды установлен только `gymnasium`.
 
-> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3 + CP5: плоское
-> пространство действий `Discrete(5008)`, маска, механика изготовок (скорость,
-> скрытность), Gymnasium-среда `TacticalEnv` с frame-skip и early break,
-> `ActionSource`, награды (`RewardConfig`/`RewardModel`), метрики и харнесс с
-> CLI `evaluate.py`, пересоздание процедурной карты в `World.reset(seed)`.
-> 327 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
+> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3 + CP5 + CP6: плоское
+> пространство действий `Discrete(5008)`, маска, механика изготовок,
+> Gymnasium-среда `TacticalEnv` с frame-skip и early break, `ActionSource`,
+> награды (`RewardConfig`/`RewardModel`), метрики и харнесс с CLI
+> `evaluate.py`, пересоздание процедурной карты в `World.reset(seed)`,
+> Observation v2 (352 = 57 + окно 7×7×6 + дедлайн) и стабильная таблица слотов
+> контактов `ContactSlotTable`.
+> 350 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
 > A 19/26/5 (тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 0 расхождений.
 > Отчёты: `docs\phase2_cp4_report.md`, `docs\phase2_cp2_report.md`,
-> `docs\phase2_cp3_report.md`, `docs\phase2_cp5_report.md`.
-> Следующие этапы — CP6 → CP7 (PPO).
+> `docs\phase2_cp3_report.md`, `docs\phase2_cp5_report.md`,
+> `docs\phase2_cp6_report.md`. Следующий этап — CP7 (PPO).
 
 ---
 
@@ -43,6 +45,11 @@
   процедурную (`GameMap.random` + очистка спавнов + `ensure_connected`), для
   A/B/symmetric прежнюю детерминированную; `TacticalEnv.reset(seed)` обновляет
   кэш проходимости и маску.
+- CP6: Observation v2 (`environment/observations.py`) — 352 признака
+  (57 старых + локальное окно 7×7×6 + остаток времени эпизода), v1 (57)
+  сохранён в `observe(view)`; `ContactSlotTable`
+  (`environment/contact_slots.py`) — стабильные слоты контактов 0..3 на
+  эпизод с FIFO-очередью ожидания; `TacticalEnv` по умолчанию использует v2.
 
 ---
 
@@ -162,6 +169,7 @@ E:\dev\TacticalAI
 ├── environment\                мост к будущему RL
 │   ├── actions.py              Decision → Action, легаси-кодировка (10 004)
 │   ├── action_space.py         Discrete(5008): кодек, маска, проходимость (CP4)
+│   ├── contact_slots.py        ContactSlotTable: стабильные слоты контактов 0..3 (CP6)
 │   ├── action_source.py        ActionSource: ScriptedActionSource, ModelActionSource (CP2)
 │   ├── gym_env.py              TacticalEnv: Gymnasium-среда, frame-skip, early break (CP2)
 │   ├── rewards.py              RewardConfig, RewardModel, RewardBreakdown (CP3)
@@ -174,8 +182,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-├── docs\                       аудиты, baseline, проектные документы, отчёты CP2–CP5
-└── tests\                      327 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline, проектные документы, отчёты CP2–CP6
+└── tests\                      350 быстрых + 7 медленных тестов
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -211,7 +219,8 @@ step = director.tick()
 
 # Наблюдение отделения — только то, что оно знает само
 view = world.view_for("blue-1")
-vector = observe(view)              # shape (57,), dtype float32
+vector_v1 = observe(view)             # v1: shape (57,), dtype float32 (совместимость)
+vector_v2 = observe(view, version=2)  # v2: shape (352,) — 57 + окно 7x7x6 + дедлайн
 
 # Пространство действий CP4: маска и кодирование индексов
 mask = action_mask(view)            # shape (5008,), dtype bool
@@ -219,10 +228,13 @@ action = decode_index(1, view)      # Action.move_to((0.0, 0.0))
 assert encode_index(action, view) == 1
 ```
 
-Наблюдение — вектор длины **57**: позиция (2), местность под собой (6),
-свои показатели (4), приказ one-hot + наличие (6), состояние (4), изготовка (3),
-вектор до цели (3), прогресс удержания (1), контакты (4 слота × 7 полей).
-Позиции противника попадают в вектор **только** как контакты.
+**v1 (57)**: позиция (2), местность под собой (6), свои показатели (4), приказ
+one-hot + наличие (6), состояние (4), изготовка (3), вектор до цели (3),
+прогресс удержания (1), контакты (4 слота × 7 полей = 28).
+
+**v2 (352, CP6)**: те же 57 признаков + локальное окно 7×7×6 (`TerrainType`
+one-hot, 294) + остаток времени эпизода (1). Позиции противника попадают в
+вектор **только** как контакты (порядок слотов задаёт `ContactSlotTable`).
 
 ---
 
@@ -272,10 +284,13 @@ target_posture=...)`): `PRONE` в открытом поле виден с 11.2 �
 from environment.gym_env import TacticalEnv
 from environment.action_source import ScriptedActionSource, ModelActionSource
 
-env = TacticalEnv("A", seed=42)        # action_space: Discrete(5008), obs: (57,) float32
+env = TacticalEnv("A", seed=42)        # action_space: Discrete(5008), obs: (352,) float32 (v2)
 obs, info = env.reset(seed=42)
 mask = env.action_masks()              # (5008,) bool — для MaskablePPO
 obs, reward, terminated, truncated, info = env.step(0)
+
+# v1-наблюдение (57) при необходимости:
+env_v1 = TacticalEnv("A", seed=42, observation_version=1)
 ```
 
 - Один шаг среды = один цикл решения: индекс декодируется `decode_index`, и
@@ -300,6 +315,42 @@ obs, reward, terminated, truncated, info = env.step(0)
   (CP5): для C — новую процедурную, для A/B/symmetric — ту же
   детерминированную. Кэш проходимости и маска обновляются автоматически.
 - Подробности — `docs\phase2_cp2_report.md`, `docs\phase2_cp5_report.md`.
+
+---
+
+## Наблюдение и слоты контактов (CP6)
+
+```python
+from environment.observations import observe, observation_size, observation_spec
+from environment.contact_slots import ContactSlotTable
+
+assert observation_size() == 57 and observation_size(2) == 352
+v1 = observe(view)                 # по умолчанию v1 — 57 (совместимость)
+v2 = observe(view, version=2)      # 352 = 57 + 294 (окно 7x7x6) + 1 (дедлайн)
+spec = observation_spec(2)         # version=2, shape=(352,), layout, local_window
+```
+
+- **v2**: те же 57 признаков, затем локальное окно 7×7×6: клетки `dy` от −3 до
+  +3 (внешний), `dx` от −3 до +3 (внутренний), каналы 0..5 (внутренний) в
+  порядке `TerrainType`; центр — `round(position)`, зажатый в карту; клетки за
+  границей — нули. Последний признак — `max(0, min(1, (max_ticks − tick) /
+  max(max_ticks, 1)))`; `max_ticks` берётся из фактического лимита мира
+  (учитывает `TacticalEnv(max_ticks=...)`). Окно строится только из
+  `view.grid`, утечки состояния противника нет.
+- `ContactSlotTable` (`env.contact_slots`): слоты 0..3 на эпизод; слот
+  закрепляется за `squad_id` и не зависит от дистанции; освобождается только
+  при `age > contact_memory`; новые контакты занимают свободные слоты в
+  порядке `squad_id`, при заполнении встают в FIFO-очередь ожидания
+  (`waiting`), которая занимает освободившиеся слоты (наименьший индекс).
+  Один порядок слотов используется в `observe`, `action_mask`, `decode_index`,
+  `encode_index`; без явного `contact_slots` эти функции сохраняют
+  легаси-порядок по дистанции.
+- Ожидающие контакты (сверх 4 слотов) не отображаются в контактном блоке и
+  недоступны для `FIRE_AT`, пока не получат слот.
+- `TacticalEnv(..., observation_version=2)` — по умолчанию; `observation_space`
+  и `env.observation_spec` соответствуют версии. `TacticalEnv(..., world=...)`
+  позволяет передать мультиотрядный/кастомный `World`.
+- Подробности — `docs\phase2_cp6_report.md`.
 
 ---
 
@@ -372,7 +423,7 @@ data = report.to_dict()          # сводка + episode_metrics, готово 
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 327 быстрых (248 CP4 + 38 CP2 + 31 CP3 + 10 CP5)
+.\.venv\Scripts\python.exe -m pytest -q              # 350 быстрых (248 CP4 + 38 CP2 + 31 CP3 + 10 CP5 + 23 CP6)
 .\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
 ```
 
@@ -390,7 +441,9 @@ headless-импорт без pygame, зеркальная симметрия с�
 каждый тик, воспроизводимость `reset`, награда, `ActionSource`), система
 наград CP3 (`RewardConfig`/`RewardModel`/`reward_breakdown`), метрики и
 харнесс оценки (включая CLI `evaluate.py` и JSON), пересоздание карты в
-`World.reset(seed)` и обновление маски/наблюдения (CP5).
+`World.reset(seed)` и обновление маски/наблюдения (CP5), Observation v2
+(352 признака, окно 7×7×6, дедлайн) и `ContactSlotTable` (стабильные слоты,
+FIFO-ожидание, единый порядок observe/mask/decode/encode) — CP6.
 
 Отдельно закреплены регрессии на найденные при разработке дефекты:
 одинаковые приказы обеим сторонам, боеприпасы в оценке остатка силы,
@@ -416,9 +469,10 @@ headless-импорт без pygame, зеркальная симметрия с�
 A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 прогонов,
 0 ошибок, 0 расхождений. Подробности и качественный анализ —
 `docs\phase2_cp4_report.md`. CP2 (среда, frame-skip, `ActionSource`), CP3
-(награды, метрики, харнесс) и CP5 (пересоздание карты в `reset`) боевую
-механику не меняли: те же цифры, 0 расхождений — `docs\phase2_cp2_report.md`,
-`docs\phase2_cp3_report.md`, `docs\phase2_cp5_report.md`. После CP5 на C
+(награды, метрики, харнесс), CP5 (пересоздание карты в `reset`) и CP6
+(Observation v2 и слоты контактов) боевую механику не меняли: те же цифры,
+0 расхождений — `docs\phase2_cp2_report.md`, `docs\phase2_cp3_report.md`,
+`docs\phase2_cp5_report.md`, `docs\phase2_cp6_report.md`. После CP5 на C
 разные seed в `evaluate.py` дают разные карты (в CP3 карта фиксировалась).
 
 ---
@@ -438,7 +492,7 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 
 Документы Phase 2 лежат в `docs\`:
 
-- `phase2_decisions.md` — проектные решения CP2–CP5 и их статусы после проверок;
+- `phase2_decisions.md` — проектные решения CP2–CP6 и их статусы после проверок;
 - `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
 - `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
 - `phase2_cp4_implementation_plan.md` — план реализации CP4 (выполнен);
@@ -446,17 +500,20 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 - `phase2_cp2_report.md` — итоговый отчёт CP2: `TacticalEnv`, `ActionSource`, frame-skip, награда, тесты;
 - `phase2_cp3_report.md` — итоговый отчёт CP3: `RewardConfig`/`RewardModel`, метрики, харнесс, CLI;
 - `phase2_cp5_report.md` — итоговый отчёт CP5: пересоздание карты в `World.reset`, тесты, метрики C;
+- `phase2_cp6_report.md` — итоговый отчёт CP6: Observation v2 (352), `ContactSlotTable`, тесты, аудит;
 - `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
   `phase2_baseline.md` — аудиты и замеры baseline.
 
 CP4 (кодек, маска, изготовки), CP2 (Gymnasium-среда, frame-skip, `ActionSource`),
-CP3 (награды, метрики, оценочный харнесс) и CP5 (пересоздание карты в
-`World.reset(seed)`) выполнены. Следующие шаги:
+CP3 (награды, метрики, оценочный харнесс), CP5 (пересоздание карты в
+`World.reset(seed)`) и CP6 (Observation v2 и слоты контактов) выполнены.
+Следующие шаги:
 
-1. CP6: стабильные id целей при нескольких контактах, расширение наблюдения
-   (локальная карта, дедлайн).
-2. CP7: установить Stable-Baselines3/PyTorch и обучить PPO (MaskablePPO) на
-   `TacticalEnv` с `RewardConfig`; сравнение с `ScriptedCommander` на одних
-   seed и метриками `evaluate.py`.
+1. CP7: установить CPU-only PyTorch, `stable-baselines3` и `sb3-contrib`
+   (в `requirements-rl.txt`), реализовать `train.py` с `MaskablePPO`
+   (`models/`, `logs/`, `--seed`, seed-поток для C), smoke 50k и основной
+   эксперимент 200k–500k шагов; оценка на A/B/C на новых seed, сравнение с
+   `ScriptedActionSource` для `blue-1` и `red-1` по метрикам `evaluate.py`.
+2. Анализ поведения обученной политики (не только win rate).
 3. Обмен контактами и шум обнаружения (отдельные задачи из ограничений Phase 1).
 4. Подобрать веса награды и параметры PPO по результатам обучения.

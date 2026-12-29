@@ -241,3 +241,37 @@ visualization/          pygame-интерфейс и рендер
 Новый файл CP5: `tests/test_map_reset.py`, `docs/phase2_cp5_report.md`;
 изменены `simulation/world.py`, `simulation/scenarios.py`,
 `environment/evaluation.py` (docstring), документация и README.
+
+## Сравнение после CP6
+
+Дата: 2026-12-29. Реализованы L-04 и L-05 по решениям пользователя:
+Observation v2 (352 = 57 + 7×7×6 + 1) с версионированием и
+`ContactSlotTable` (стабильные слоты контактов 0..3 на эпизод). Подробности —
+`docs/phase2_cp6_report.md`.
+
+| Показатель | После CP5 | После CP6 |
+|---|---|---|
+| Быстрые тесты | 327 passed | **350 passed** (327 + 23 CP6) |
+| Медленные тесты | 7 passed | **7 passed** |
+| `compileall` | OK | OK |
+| Баланс A (син/крас/ничья) | 19/26/5 (31.1) | 19/26/5 (31.1) |
+| Баланс B | 27/22/1 (23.4) | 27/22/1 (23.4) |
+| Баланс C | 25/24/1 (28.6) | 25/24/1 (28.6) |
+| Расхождения при перестановке сторон | 0 | 0 |
+| Наблюдение v1 | 57 признаков | без изменений; `observe(view)` и `observation_size()` по умолчанию v1 |
+| Наблюдение v2 | нет | 352 = 57 + окно 7×7×6 + дедлайн; по умолчанию в `TacticalEnv` |
+| `observation_space` среды | `Box(-1,1,(57,), float32)` | `Box(-1,1,(352,), float32)` (v2); v1 доступен через `observation_version=1` |
+| `max_ticks` в наблюдении | не было | `SquadView.max_ticks` = фактический `World.max_ticks` (учитывает override) |
+| Слоты контактов | по дистанции (`visible_contacts()[:4]`) | `ContactSlotTable`: стабильные 0..3, освобождение при `age > contact_memory`, FIFO-ожидание |
+| Gymnasium `check_env` | OK | OK для v1 и v2 |
+| Зависимости | без изменений | без изменений |
+
+Новые файлы CP6: `environment/contact_slots.py`,
+`tests/test_observation_v2.py`, `tests/test_contact_slots.py`,
+`docs/phase2_cp6_report.md`. Изменены: `environment/observations.py`,
+`environment/action_space.py`, `environment/gym_env.py`,
+`simulation/view.py`, `simulation/world.py` (передача `max_ticks`),
+`tests/test_gym_env.py`, `tests/test_no_leakage.py`,
+`tests/test_map_reset.py`, `tests/test_action_space.py`, документация и README.
+Боевая механика не менялась; метрики `evaluate.py` для `hold`/`random` и
+зеркальный баланс не затронуты (награды и маски не изменились).

@@ -89,6 +89,7 @@ class SquadView:
     config: SimConfig
     grid: np.ndarray = field(repr=False, compare=False)
     spawn: tuple[float, float] = (0.0, 0.0)
+    max_ticks: int = 300
 
     # --- местность ---------------------------------------------------------
 
@@ -160,6 +161,7 @@ def make_squad_view(
     objectives,
     hold_progress: int,
     spawn,
+    max_ticks: int = 300,
 ) -> SquadView:
     """Собрать снимок. Все изменяемые структуры копируются в неизменяемые."""
     frozen_grid = np.array(grid, dtype=np.int8, copy=True)
@@ -203,4 +205,5 @@ def make_squad_view(
         config=config,
         grid=frozen_grid,
         spawn=(float(spawn[0]), float(spawn[1])),
+        max_ticks=int(max_ticks),
     )

@@ -120,6 +120,28 @@ def _cover_map(config: SimConfig) -> GameMap:
     return game_map
 
 
+def _build_map(
+    key: str,
+    config: SimConfig,
+    seed: int | None,
+    friendly_pos,
+    enemy_pos,
+) -> GameMap:
+    """Собрать карту сценария для данного seed (CP5: вызывается и в reset)."""
+    size = config.map_size
+    if key == "A":
+        return _open_map(config, sparse_cover=True)
+    if key == "B":
+        return _cover_map(config)
+    if key == "C":
+        game_map = GameMap.random(seed=seed, size=size)
+        game_map.clear_area(friendly_pos, 3.0, TerrainType.OPEN)
+        game_map.clear_area(enemy_pos, 3.0, TerrainType.OPEN)
+        game_map.ensure_connected(friendly_pos, enemy_pos)
+        return game_map
+    return GameMap.filled(size, TerrainType.OPEN)  # symmetric
+
+
 def _make_squads(
     config: SimConfig,
     friendly_pos,
@@ -164,22 +186,9 @@ def build_scenario(
     enemy_pos = (float(size - 7), center)
 
     if key == "A":
-        game_map = _open_map(config, sparse_cover=True)
         victory = VictoryRule(mode="attrition")
         objectives: list[tuple[float, float]] = []
-    elif key == "B":
-        game_map = _cover_map(config)
-        victory = VictoryRule(
-            mode="objective",
-            hold_ticks=config.hold_ticks,
-            objective_radius=config.hold_radius,
-        )
-        objectives = [(center, center)]
-    elif key == "C":
-        game_map = GameMap.random(seed=seed, size=size)
-        game_map.clear_area(friendly_pos, 3.0, TerrainType.OPEN)
-        game_map.clear_area(enemy_pos, 3.0, TerrainType.OPEN)
-        game_map.ensure_connected(friendly_pos, enemy_pos)
+    elif key in ("B", "C"):
         victory = VictoryRule(
             mode="objective",
             hold_ticks=config.hold_ticks,
@@ -187,9 +196,13 @@ def build_scenario(
         )
         objectives = [(center, center)]
     else:  # symmetric
-        game_map = GameMap.filled(size, TerrainType.OPEN)
         victory = VictoryRule(mode="attrition")
         objectives = []
+
+    def map_factory(map_seed: int | None) -> GameMap:
+        return _build_map(key, config, map_seed, friendly_pos, enemy_pos)
+
+    game_map = map_factory(seed)
 
     squads = _make_squads(
         config,
@@ -227,6 +240,7 @@ def build_scenario(
     )
     world.scenario_id = key
     world.scenario_title = info.title
+    world.set_map_factory(map_factory)
     return world
 
 

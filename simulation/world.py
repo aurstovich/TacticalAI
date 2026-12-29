@@ -16,6 +16,7 @@ World не импортирует pygame, ai и visualization — логика �
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 
@@ -122,13 +123,31 @@ class World:
         self.hold_progress: dict[str, int] = {squad.id: 0 for squad in squads}
         self.events: list[str] = []
         self.rejected_actions: dict[str, list[str]] = {}
+        # Фабрика карты для reset(seed); None — карта не пересоздаётся (CP5).
+        self._map_factory: Callable[[int | None], GameMap] | None = None
 
     # --- сброс -------------------------------------------------------------
 
+    def set_map_factory(self, factory: Callable[[int | None], GameMap]) -> None:
+        """Задать фабрику карты: reset(seed) пересоздаёт карту по текущему seed.
+
+        Сценарии (`build_scenario`) задают фабрику для всех сценариев:
+        A/B/symmetric детерминированы и не зависят от seed, C генерирует новую
+        процедурную карту на каждый seed. Без фабрики карта остаётся прежней
+        (поведение World, созданного вручную).
+        """
+        self._map_factory = factory
+
     def reset(self, seed: int | None = None) -> None:
-        """Вернуть мир в начальное состояние (ТЗ §14)."""
+        """Вернуть мир в начальное состояние (ТЗ §14).
+
+        CP5: при заданной фабрике карта пересоздаётся по итоговому seed;
+        для сценария C смена seed в reset(seed) даёт новую карту.
+        """
         if seed is not None:
             self.seed = seed
+        if self._map_factory is not None:
+            self.map = self._map_factory(self.seed)
         self.squads = {squad.id: squad.copy() for squad in self._initial}
         self.rng = np.random.default_rng(self.seed)
         self.tick = 0

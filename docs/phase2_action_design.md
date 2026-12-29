@@ -1,7 +1,9 @@
 # Проектирование пространства действий (CP4)
 
 Дата: 2026-12-10. Проект: `E:\dev\TacticalAI`, Phase 1 → Phase 2.
-Обновление: 2026-12-28 — **CP4.1–CP4.3 реализованы**.
+Обновление: 2026-12-28 — **CP4.1–CP4.3 реализованы**; 2026-12-29 — **CP2
+реализован** (`environment/action_source.py`, `environment/gym_env.py`,
+`TacticalEnv`).
 
 **Статус:** документ-проект; реализация CP4-A выполнена в
 `environment/action_space.py` (CP4.1–4.2) и `tests/test_action_space.py`
@@ -13,9 +15,10 @@
 `action_count(20) = 808` (2·400 + 8), `action_count(50) = 5008`.
 Механика изготовок CP4-B реализована в `simulation/config.py`,
 `simulation/world.py`, `simulation/detection.py` (коэффициенты — рабочие
-предварительные). CP2 (Gymnasium-обёртка, frame-skip) и обучение не начаты.
-Исторические цифры ниже взяты из `docs/action_space_audit.md` и точечного
-чтения кода на 2026-12-10.
+предварительные). CP2 (Gymnasium-обёртка, frame-skip, `ActionSource`)
+реализован 2026-12-29 — `docs/phase2_cp2_report.md`; обучение (PPO/SB3) не
+начато. Исторические цифры ниже взяты из `docs/action_space_audit.md` и
+точечного чтения кода на 2026-12-10.
 
 ## 1. Что уже есть и что требуется
 
@@ -303,7 +306,7 @@ SIZE           = FIRE_BASE   + K
 |---|---|
 | `environment/action_space.py` | **новый**: смещения диапазонов, `action_count(map_size, max_contacts)`, `decode_index(index, view)`, `encode_index(action, view)`, `passable_cells(view)`, `action_mask(view, passable=None)`. Без `gymnasium`, без `ai` |
 | `environment/actions.py` | **не менялся**; новый модуль переиспользует `MAX_CONTACT_SLOTS` и `Action` |
-| `environment/gym_env.py` | **новый, CP2** (ещё не создан): `spaces.Discrete(size)`, `action_masks()`, frame-skip |
+| `environment/gym_env.py` | **новый, CP2** (создан 2026-12-29): `TacticalEnv` — `spaces.Discrete(size)`, `action_masks()`, frame-skip, early break; см. `docs/phase2_cp2_report.md` |
 | `tests/test_action_space.py` | **новый**: 33 теста — размер, все диапазоны, round-trip, маска, отсутствие контактов, границы слоёв |
 | `tests/test_posture.py` | **новый (CP4.5)**: 12 тестов ролей изготовок |
 | `simulation/config.py`, `simulation/world.py`, `simulation/detection.py`, `configs/default.json` | **изменены (CP4.4–4.5)**: механика изготовок |

@@ -1,17 +1,18 @@
-# Tactical AI — Phase 1 + Phase 2 (CP4)
+# Tactical AI — Phase 1 + Phase 2 (CP4 + CP2)
 
 Двумерная тактическая симуляция боя «отделение против отделения» на сетке 50×50.
 Проект — фундамент для последующего обучения с подкреплением (Gymnasium + PPO),
 поэтому главное требование к коду — **воспроизводимость, отсутствие утечки
-информации о противнике и чёткое разделение слоёв**. Нейросетей и зависимостей
-от RL-библиотек пока нет.
+информации о противнике и чёткое разделение слоёв**. Обучения (PPO/SB3) пока
+нет; для среды установлен только `gymnasium`.
 
-> **Статус.** Реализованы Phase 1 + CP1 + CP4: плоское пространство действий
-> `Discrete(5008)`, маска допустимых действий и механика изготовок (скорость,
-> скрытность). 248 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
-> A 19/26/5 (тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 0 расхождений.
-> Отчёт CP4 — `docs\phase2_cp4_report.md`. Следующий этап — CP2
-> (Gymnasium-обёртка, frame-skip).
+> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2: плоское пространство
+> действий `Discrete(5008)`, маска допустимых действий, механика изготовок
+> (скорость, скрытность), Gymnasium-среда `TacticalEnv` с frame-skip и early
+> break, `ActionSource` для скрипта и модели. 286 быстрых + 7 медленных
+> тестов; зеркальный баланс 50 seed: A 19/26/5 (тик 31.1), B 27/22/1 (23.4),
+> C 25/24/1 (28.6), 0 расхождений. Отчёты: `docs\phase2_cp4_report.md`,
+> `docs\phase2_cp2_report.md`. Следующий этап — PPO (CP7) по среде CP2.
 
 ---
 
@@ -29,13 +30,17 @@
 - Скриптовый командир (`ScriptedCommander`) и диспетчер решений (`Director`).
 - CP4: пространство действий `Discrete(5008)` с кодеком и маской
   (`environment/action_space.py`), три изготовки с ценой по скорости и скрытности.
+- CP2: Gymnasium-среда `TacticalEnv` (`environment/gym_env.py`): `reset`,
+  `step`, `action_masks`, frame-skip до `decision_interval` тиков, early break;
+  скриптовый противник по умолчанию и `ActionSource` (`environment/action_source.py`).
 
 ---
 
 ## Требования
 
 - Python 3.13 (проверено на 3.13.1).
-- Зависимости: `numpy`, `pygame`, `pytest` (см. `requirements.txt`).
+- Зависимости: `numpy`, `pygame`, `pytest`, `gymnasium==1.4.0` (см. `requirements.txt`).
+  PPO/SB3/PyTorch пока не устанавливаются.
 
 ```powershell
 cd E:\dev\TacticalAI
@@ -142,6 +147,8 @@ E:\dev\TacticalAI
 ├── environment\                мост к будущему RL
 │   ├── actions.py              Decision → Action, легаси-кодировка (10 004)
 │   ├── action_space.py         Discrete(5008): кодек, маска, проходимость (CP4)
+│   ├── action_source.py        ActionSource: ScriptedActionSource, ModelActionSource (CP2)
+│   ├── gym_env.py              TacticalEnv: Gymnasium-среда, frame-skip, early break (CP2)
 │   └── observations.py         observe(view) → np.ndarray
 ├── ai\                         тактический уровень
 │   ├── base.py                 CommanderPolicy, Decision, DecisionKind
@@ -150,8 +157,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-├── docs\                       аудиты, baseline, проектные документы и отчёт CP4
-└── tests\                      248 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline, проектные документы, отчёты CP4 и CP2
+└── tests\                      286 быстрых + 7 медленных тестов
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -242,6 +249,40 @@ target_posture=...)`): `PRONE` в открытом поле виден с 11.2 �
 
 ---
 
+## Gymnasium-среда (CP2)
+
+```python
+from environment.gym_env import TacticalEnv
+from environment.action_source import ScriptedActionSource, ModelActionSource
+
+env = TacticalEnv("A", seed=42)        # action_space: Discrete(5008), obs: (57,) float32
+obs, info = env.reset(seed=42)
+mask = env.action_masks()              # (5008,) bool — для MaskablePPO
+obs, reward, terminated, truncated, info = env.step(0)
+```
+
+- Один шаг среды = один цикл решения: индекс декодируется `decode_index`, и
+  `World.step` крутится до `frame_skip` тиков (по умолчанию
+  `config.decision_interval = 5`, можно переопределить).
+- В кадре `MOVE_TO`/`WITHDRAW_TO`/`HOLD`/`SET_POSTURE` отправляются один раз,
+  `FIRE_AT` — каждый тик.
+- Кадр досрочно завершается при новом контакте (`new_contact`), потере цели
+  `FIRE_AT` (`target_lost`), отклонённом действии (`rejected_action`) или
+  завершении эпизода (`done` / `truncated`). Причины — в `info["early_break"]`.
+- `info`: `ticks`, `early_break`, `events`, `rejected_actions`, `decision_tick`,
+  `outcome`.
+- Награда за кадр: `(Δ потерь противника − Δ своих потерь) × 0.05` по тикам
+  плюс терминальная `+1.0 / 0.0 / −1.0` (победа / ничья / поражение)
+  относительно стороны управляемого отделения.
+- Противник по умолчанию управляется `ScriptedActionSource`; можно передать
+  свои `opponent_sources` (или `{}` для бездействия). `Director` в цикле
+  среды не используется.
+- `reset(seed)` сбрасывает мир и состояние среды; карта фиксируется при
+  создании среды (пересоздание в `reset` — CP5).
+- Подробности — `docs\phase2_cp2_report.md`.
+
+---
+
 ## Конфигурация
 
 Все параметры — в `configs/default.json`. Важнейшие:
@@ -269,7 +310,7 @@ target_posture=...)`): `PRONE` в открытом поле виден с 11.2 �
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 248 быстрых (199 базовых + 49 CP4)
+.\.venv\Scripts\python.exe -m pytest -q              # 286 быстрых (248 CP4 + 38 CP2)
 .\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
 ```
 
@@ -283,7 +324,8 @@ CLI-тесты сами задают UTF-8 дочернему процессу, 
 вместо `world.squads`, поведенческая проверка на скрытом противнике),
 headless-импорт без pygame, зеркальная симметрия сторон, кодек `Discrete(5008)`
 и маска (включая совпадение слотов с наблюдением), границы слоёв,
-роли изготовок и PRONE-манёвр.
+роли изготовок и PRONE-манёвр, среда CP2 (frame-skip, early break, `FIRE_AT`
+каждый тик, воспроизводимость `reset`, награда, `ActionSource`).
 
 Отдельно закреплены регрессии на найденные при разработке дефекты:
 одинаковые приказы обеим сторонам, боеприпасы в оценке остатка силы,
@@ -308,7 +350,8 @@ headless-импорт без pygame, зеркальная симметрия с�
 После CP4 (коэффициенты изготовок включены) зеркальные прогоны 50 seed дают:
 A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 прогонов,
 0 ошибок, 0 расхождений. Подробности и качественный анализ —
-`docs\phase2_cp4_report.md`.
+`docs\phase2_cp4_report.md`. CP2 (среда, frame-skip, `ActionSource`) баланс не
+изменил: те же цифры, 0 расхождений — `docs\phase2_cp2_report.md`.
 
 ---
 
@@ -327,19 +370,22 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 
 Документы Phase 2 лежат в `docs\`:
 
-- `phase2_decisions.md` — проектные решения CP4 и их статусы после шлюза;
+- `phase2_decisions.md` — проектные решения CP4/CP2 и их статусы после проверок;
 - `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
 - `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
 - `phase2_cp4_implementation_plan.md` — план реализации CP4 (выполнен);
 - `phase2_cp4_report.md` — итоговый отчёт CP4: резервная копия, тесты, баланс, качественный анализ;
+- `phase2_cp2_report.md` — итоговый отчёт CP2: `TacticalEnv`, `ActionSource`, frame-skip, награда, тесты;
 - `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
   `phase2_baseline.md` — аудиты и замеры baseline.
 
-CP4 (кодек, маска, изготовки) выполнен. Следующие шаги:
+CP4 (кодек, маска, изготовки) и CP2 (Gymnasium-среда, frame-skip, `ActionSource`)
+выполнены. Следующие шаги:
 
-1. CP2: обернуть `World` в Gymnasium-среду (`environment\gym_env.py`):
-   `reset(seed)`, `step(index)`, `action_masks()`, frame-skip, `ActionSource` —
-   по `docs\phase2_integration_design.md`.
-2. Заменить `ScriptedCommander` на PPO-политику; сравнение с ботом как baseline.
-3. Добавить обмен контактами между своими отделениями с задержкой.
-4. Ввести шум обнаружения и неполную информацию о силе противника.
+1. CP7: установить Stable-Baselines3/PyTorch и обучить PPO (MaskablePPO) на
+   `TacticalEnv`; сравнение с `ScriptedCommander` на одних seed.
+2. CP6: стабильные id целей при нескольких контактах, расширение наблюдения
+   (локальная карта, дедлайн).
+3. CP5: пересоздание процедурной карты в `World.reset` для обучения на разных
+   картах; обмен контактами и шум обнаружения.
+4. Подобрать награду и параметры PPO по результатам обучения.

@@ -138,3 +138,34 @@ visualization/          pygame-интерфейс и рендер
 `docs/phase2_cp4_report.md`. Изменены: `simulation/config.py`,
 `simulation/world.py`, `simulation/detection.py`, `configs/default.json`,
 `tests/test_movement.py`, `tests/test_detection.py`, документация и README.
+
+## Сравнение после CP2
+
+Дата: 2026-12-29. Реализованы Gymnasium-среда `environment/gym_env.py`
+(`TacticalEnv`), `environment/action_source.py` (`ActionSource`,
+`ScriptedActionSource`, `ModelActionSource`), frame-skip и early break;
+добавлен `gymnasium==1.4.0`. Подробности — `docs/phase2_cp2_report.md`.
+
+| Показатель | После CP4 | После CP2 |
+|---|---|---|
+| Быстрые тесты | 248 passed | **286 passed** (248 + 38 CP2) |
+| Медленные тесты | 7 passed | **7 passed** |
+| `compileall` | OK | OK |
+| Баланс A (син/крас/ничья) | 19/26/5 (31.1) | 19/26/5 (31.1) |
+| Баланс B | 27/22/1 (23.4) | 27/22/1 (23.4) |
+| Баланс C | 25/24/1 (28.6) | 25/24/1 (28.6) |
+| Расхождения при перестановке сторон | 0 | 0 |
+| Пространство действий | `Discrete(5008)` | без изменений (`action_space`) |
+| Наблюдение | 57 признаков, `float32` | без изменений (57 признаков) |
+| Среда | нет | `TacticalEnv(gym.Env)`: `reset`, `step`, `action_masks` |
+| Frame-skip | нет | до `config.decision_interval` (5) тиков на шаг; `frame_skip` переопределяется |
+| Ранний разрыв кадра | нет | `new_contact`, `target_lost`, `rejected_action`, `done`, `truncated` |
+| Противник по умолчанию | — | `ScriptedActionSource` |
+| Зависимости | numpy, pygame, pytest | + `gymnasium==1.4.0` (SB3/PyTorch не ставились) |
+
+Симуляция, ИИ и легаси-кодек не изменялись: CP2 аддитивен, зеркальный
+баланс совпадает с CP4 по цифрам. Новые файлы CP2:
+`environment/action_source.py`, `environment/gym_env.py`,
+`tests/test_action_source.py`, `tests/test_gym_env.py`,
+`docs/phase2_cp2_report.md`. Изменены: `requirements.txt`,
+`tests/test_action_space.py` (граница импорта gymnasium), документация и README.

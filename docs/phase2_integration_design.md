@@ -2,9 +2,17 @@
 
 Дата: 2026-12-10. Проект: `E:\dev\TacticalAI`, Phase 1 → Phase 2.
 
-**Статус:** только анализ. Код, конфигурация, тесты и зависимости не изменялись.
-Массовые прогоны не выполнялись; цифры взяты из конфигурации и точечного
-чтения `simulation/world.py`, `simulation/combat.py`,
+**Статус (обновление 2026-12-29):** CP4 и CP2 реализованы. Код CP2:
+`environment/action_source.py` (`ActionSource`, `ScriptedActionSource`,
+`ModelActionSource`) и `environment/gym_env.py` (`TacticalEnv`: `reset`,
+`step`, `action_masks`, frame-skip, early break); в `requirements.txt` добавлен
+`gymnasium==1.4.0`. Фактические контракты, награда, коды early break и
+результаты проверок — в `docs/phase2_cp2_report.md`. Текст ниже сохранён как
+исходный проект от 2026-12-10; обучение (PPO/SB3) не начиналось.
+
+Исходный статус (2026-12-10): только анализ. Код, конфигурация, тесты и
+зависимости не изменялись. Массовые прогоны не выполнялись; цифры взяты из
+конфигурации и точечного чтения `simulation/world.py`, `simulation/combat.py`,
 `simulation/detection.py`, `simulation/units.py`, `simulation/terrain.py`,
 `simulation/config.py`, `ai/director.py`, `ai/base.py`, `ai/scripted.py`,
 `environment/actions.py`, `runner.py`.

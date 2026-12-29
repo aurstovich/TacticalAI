@@ -169,3 +169,45 @@ visualization/          pygame-интерфейс и рендер
 `tests/test_action_source.py`, `tests/test_gym_env.py`,
 `docs/phase2_cp2_report.md`. Изменены: `requirements.txt`,
 `tests/test_action_space.py` (граница импорта gymnasium), документация и README.
+
+## Сравнение после CP3
+
+Дата: 2026-12-29. CP3 введён как этап «система наград, метрики и оценочный
+харнесс для `TacticalEnv`» (без SB3/PyTorch): `environment/rewards.py`
+(`RewardConfig`, `RewardModel`, `RewardBreakdown`), `environment/evaluation.py`
+(`EpisodeMetrics`, `EvaluationReport`, `evaluate_episode`, `evaluate_policy`,
+`hold_policy`, `make_random_policy`), `evaluate.py` (CLI). Подробности,
+метрики и ограничения — `docs/phase2_cp3_report.md`.
+
+| Показатель | После CP2 | После CP3 |
+|---|---|---|
+| Быстрые тесты | 286 passed | **317 passed** (286 + 31 CP3) |
+| Медленные тесты | 7 passed | **7 passed** |
+| `compileall` (вкл. `evaluate.py`) | OK | OK |
+| Баланс A (син/крас/ничья) | 19/26/5 (31.1) | 19/26/5 (31.1) |
+| Баланс B | 27/22/1 (23.4) | 27/22/1 (23.4) |
+| Баланс C | 25/24/1 (28.6) | 25/24/1 (28.6) |
+| Расхождения при перестановке сторон | 0 | 0 |
+| Награда по умолчанию | формула CP2 | без изменений (`RewardConfig()` = формула CP2) |
+| `info` среды | 6 ключей | + `reward_breakdown` (компоненты награды) |
+| Система наград | в `gym_env.py` | `RewardConfig` + `RewardModel` (`environment/rewards.py`) |
+| Метрики и харнесс | нет | `evaluate_episode` / `evaluate_policy` / `evaluate.py` |
+| Зависимости | numpy, pygame, pytest, gymnasium | без изменений (SB3/PyTorch не ставились) |
+
+Пример метрик харнесса (A/B/C, 10 seed, скриптовый противник, `frame_skip=5`):
+
+| Политика | Сценарий | W/D/L | mean reward | mean ticks | own losses | enemy ammo | contact rate |
+|---|---|---|---:|---:|---:|---:|---:|
+| `hold` | A | 0/0/10 | −1.165 | 38.6 | 3.3 | 163.2 | 100 % |
+| `hold` | B | 0/0/10 | −1.130 | 48.7 | 2.6 | 176.4 | 100 % |
+| `hold` | C | 0/0/10 | −1.000 | 24.0 | 0.0 | 0.0 | 0 % |
+| `random` | A | 0/0/10 | −1.270 | 29.3 | 5.4 | 118.8 | 100 % |
+| `random` | B | 0/0/10 | −1.190 | 32.6 | 3.8 | 97.2 | 100 % |
+| `random` | C | 0/0/10 | −1.115 | 25.4 | 2.3 | 68.4 | 60 % |
+
+Политики `hold`/`random` — референс для проверки харнесса, не RL-базлайн;
+скриптовый противник закономерно побеждает. Новые файлы CP3:
+`environment/rewards.py`, `environment/evaluation.py`, `evaluate.py`,
+`tests/test_rewards.py`, `tests/test_evaluation.py`,
+`docs/phase2_cp3_report.md`. Изменены: `environment/gym_env.py`, README и
+документация. Симуляция и ИИ не менялись.

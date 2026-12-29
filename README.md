@@ -1,4 +1,4 @@
-# Tactical AI — Phase 1 + Phase 2 (CP4 + CP2)
+# Tactical AI — Phase 1 + Phase 2 (CP2, CP3, CP4)
 
 Двумерная тактическая симуляция боя «отделение против отделения» на сетке 50×50.
 Проект — фундамент для последующего обучения с подкреплением (Gymnasium + PPO),
@@ -6,13 +6,15 @@
 информации о противнике и чёткое разделение слоёв**. Обучения (PPO/SB3) пока
 нет; для среды установлен только `gymnasium`.
 
-> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2: плоское пространство
+> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3: плоское пространство
 > действий `Discrete(5008)`, маска допустимых действий, механика изготовок
 > (скорость, скрытность), Gymnasium-среда `TacticalEnv` с frame-skip и early
-> break, `ActionSource` для скрипта и модели. 286 быстрых + 7 медленных
-> тестов; зеркальный баланс 50 seed: A 19/26/5 (тик 31.1), B 27/22/1 (23.4),
-> C 25/24/1 (28.6), 0 расхождений. Отчёты: `docs\phase2_cp4_report.md`,
-> `docs\phase2_cp2_report.md`. Следующий этап — PPO (CP7) по среде CP2.
+> break, `ActionSource` для скрипта и модели, настраиваемая система наград
+> (`RewardConfig`/`RewardModel`), метрики и оценочный харнесс с CLI
+> `evaluate.py`. 317 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
+> A 19/26/5 (тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 0 расхождений.
+> Отчёты: `docs\phase2_cp4_report.md`, `docs\phase2_cp2_report.md`,
+> `docs\phase2_cp3_report.md`. Следующие этапы — CP5 → CP6 → CP7 (PPO).
 
 ---
 
@@ -33,6 +35,9 @@
 - CP2: Gymnasium-среда `TacticalEnv` (`environment/gym_env.py`): `reset`,
   `step`, `action_masks`, frame-skip до `decision_interval` тиков, early break;
   скриптовый противник по умолчанию и `ActionSource` (`environment/action_source.py`).
+- CP3: система наград `RewardConfig`/`RewardModel` (`environment/rewards.py`),
+  метрики и оценочный харнесс (`environment/evaluation.py`), CLI `evaluate.py`
+  для оценки `hold`/`random` политик с выводом сводки и JSON.
 
 ---
 
@@ -69,6 +74,10 @@ python -m venv .venv
 
 # Список сценариев
 .\.venv\Scripts\python.exe main.py --list-scenarios
+
+# Оценка политик на TacticalEnv (CP3): сводка метрик + JSON
+.\.venv\Scripts\python.exe evaluate.py --policy hold --seeds 10
+.\.venv\Scripts\python.exe evaluate.py --policy random --seeds 10 --json report.json
 ```
 
 Кириллица в консоли Windows: если вывод выглядит «кракозябрами», задайте
@@ -130,6 +139,7 @@ World.step (simulation/world.py)
 E:\dev\TacticalAI
 ├── main.py                     CLI: GUI, headless, mirror, список сценариев
 ├── runner.py                   сборка сценария + прогон без графики
+├── evaluate.py                 CLI оценки политик на TacticalEnv (CP3)
 ├── configs\default.json        все параметры баланса и механики
 ├── simulation\                 «физика» мира, не знает про ИИ и графику
 │   ├── terrain.py              типы местности и их свойства
@@ -149,6 +159,8 @@ E:\dev\TacticalAI
 │   ├── action_space.py         Discrete(5008): кодек, маска, проходимость (CP4)
 │   ├── action_source.py        ActionSource: ScriptedActionSource, ModelActionSource (CP2)
 │   ├── gym_env.py              TacticalEnv: Gymnasium-среда, frame-skip, early break (CP2)
+│   ├── rewards.py              RewardConfig, RewardModel, RewardBreakdown (CP3)
+│   ├── evaluation.py           метрики и оценочный харнесс TacticalEnv (CP3)
 │   └── observations.py         observe(view) → np.ndarray
 ├── ai\                         тактический уровень
 │   ├── base.py                 CommanderPolicy, Decision, DecisionKind
@@ -157,8 +169,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-├── docs\                       аудиты, baseline, проектные документы, отчёты CP4 и CP2
-└── tests\                      286 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline, проектные документы, отчёты CP2/CP3/CP4
+└── tests\                      317 быстрых + 7 медленных тестов
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -270,16 +282,60 @@ obs, reward, terminated, truncated, info = env.step(0)
   `FIRE_AT` (`target_lost`), отклонённом действии (`rejected_action`) или
   завершении эпизода (`done` / `truncated`). Причины — в `info["early_break"]`.
 - `info`: `ticks`, `early_break`, `events`, `rejected_actions`, `decision_tick`,
-  `outcome`.
-- Награда за кадр: `(Δ потерь противника − Δ своих потерь) × 0.05` по тикам
-  плюс терминальная `+1.0 / 0.0 / −1.0` (победа / ничья / поражение)
-  относительно стороны управляемого отделения.
+  `outcome`, `reward_breakdown` (компоненты награды за кадр).
+- Награда настраивается `RewardConfig` (по умолчанию как в CP2): потери
+  `(Δ потерь противника − Δ своих потерь) × 0.05` по тикам плюс терминальная
+  `+1.0 / 0.0 / −1.0` (победа / ничья / поражение) относительно стороны
+  управляемого отделения; опционально штраф за время и вклад прогресса
+  удержания точки.
 - Противник по умолчанию управляется `ScriptedActionSource`; можно передать
   свои `opponent_sources` (или `{}` для бездействия). `Director` в цикле
   среды не используется.
 - `reset(seed)` сбрасывает мир и состояние среды; карта фиксируется при
   создании среды (пересоздание в `reset` — CP5).
 - Подробности — `docs\phase2_cp2_report.md`.
+
+---
+
+## Награды, метрики и оценка (CP3)
+
+```python
+from environment.gym_env import TacticalEnv
+from environment.rewards import RewardConfig
+from environment.evaluation import (
+    evaluate_policy, format_report, make_random_policy,
+)
+
+cfg = RewardConfig(
+    win_reward=1.0, loss_reward=-1.0,
+    casualty_weight=0.05, hold_progress_weight=0.1, time_penalty=0.01,
+)
+env = TacticalEnv("A", seed=42, reward_config=cfg)
+
+report = evaluate_policy(
+    env, make_random_policy(seed=0), seeds=range(1, 11), policy_name="random"
+)
+print(format_report(report))
+data = report.to_dict()          # сводка + episode_metrics, готово к json.dumps
+```
+
+- `RewardConfig` — веса награды: `win_reward`, `draw_reward`, `loss_reward`,
+  `casualty_weight`, `hold_progress_weight`, `time_penalty`. Значения по
+  умолчанию совпадают с формулой CP2; старый аргумент `casualty_weight=`
+  поддерживается (одновременно с `reward_config` передавать нельзя).
+- `info["reward_breakdown"]`: `total` (= `reward`), `casualties`,
+  `hold_progress`, `time`, `terminal` (есть и в `reset` — нулевой).
+- Харнесс: `evaluate_episode(env, policy, seed=..., policy_name=...)` →
+  `EpisodeMetrics`; `evaluate_policy(env, policy, seeds=...)` →
+  `EvaluationReport`: W/D/L, win-rate, средняя награда (за шаг/тик),
+  шаги/тики, потери, расход БК, контакты, early break, отклонённые действия,
+  «путь не найден». Политика — функция `(observation, action_mask) -> int`;
+  модель PPO подключается обёрткой `model.predict(obs, action_masks=mask,
+  deterministic=True)`.
+- Встроенные референсные политики: `hold_policy`, `make_random_policy(seed)`.
+- CLI `evaluate.py`: `--scenario`, `--policy {hold,random}`, `--seeds`,
+  `--seed-start`, `--policy-seed`, `--frame-skip`, `--max-ticks`, `--json PATH`.
+- Подробности и пример метрик — `docs\phase2_cp3_report.md`.
 
 ---
 
@@ -310,7 +366,7 @@ obs, reward, terminated, truncated, info = env.step(0)
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 286 быстрых (248 CP4 + 38 CP2)
+.\.venv\Scripts\python.exe -m pytest -q              # 317 быстрых (248 CP4 + 38 CP2 + 31 CP3)
 .\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
 ```
 
@@ -325,7 +381,9 @@ CLI-тесты сами задают UTF-8 дочернему процессу, 
 headless-импорт без pygame, зеркальная симметрия сторон, кодек `Discrete(5008)`
 и маска (включая совпадение слотов с наблюдением), границы слоёв,
 роли изготовок и PRONE-манёвр, среда CP2 (frame-skip, early break, `FIRE_AT`
-каждый тик, воспроизводимость `reset`, награда, `ActionSource`).
+каждый тик, воспроизводимость `reset`, награда, `ActionSource`), система
+наград CP3 (`RewardConfig`/`RewardModel`/`reward_breakdown`), метрики и
+харнесс оценки (включая CLI `evaluate.py` и JSON).
 
 Отдельно закреплены регрессии на найденные при разработке дефекты:
 одинаковые приказы обеим сторонам, боеприпасы в оценке остатка силы,
@@ -350,8 +408,9 @@ headless-импорт без pygame, зеркальная симметрия с�
 После CP4 (коэффициенты изготовок включены) зеркальные прогоны 50 seed дают:
 A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 прогонов,
 0 ошибок, 0 расхождений. Подробности и качественный анализ —
-`docs\phase2_cp4_report.md`. CP2 (среда, frame-skip, `ActionSource`) баланс не
-изменил: те же цифры, 0 расхождений — `docs\phase2_cp2_report.md`.
+`docs\phase2_cp4_report.md`. CP2 (среда, frame-skip, `ActionSource`) и CP3
+(награды, метрики, харнесс) боевую механику не меняли: те же цифры,
+0 расхождений — `docs\phase2_cp2_report.md`, `docs\phase2_cp3_report.md`.
 
 ---
 
@@ -370,22 +429,24 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 
 Документы Phase 2 лежат в `docs\`:
 
-- `phase2_decisions.md` — проектные решения CP4/CP2 и их статусы после проверок;
+- `phase2_decisions.md` — проектные решения CP2/CP3/CP4 и их статусы после проверок;
 - `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
 - `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
 - `phase2_cp4_implementation_plan.md` — план реализации CP4 (выполнен);
 - `phase2_cp4_report.md` — итоговый отчёт CP4: резервная копия, тесты, баланс, качественный анализ;
 - `phase2_cp2_report.md` — итоговый отчёт CP2: `TacticalEnv`, `ActionSource`, frame-skip, награда, тесты;
+- `phase2_cp3_report.md` — итоговый отчёт CP3: `RewardConfig`/`RewardModel`, метрики, харнесс, CLI;
 - `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
   `phase2_baseline.md` — аудиты и замеры baseline.
 
-CP4 (кодек, маска, изготовки) и CP2 (Gymnasium-среда, frame-skip, `ActionSource`)
-выполнены. Следующие шаги:
+CP4 (кодек, маска, изготовки), CP2 (Gymnasium-среда, frame-skip, `ActionSource`)
+и CP3 (награды, метрики, оценочный харнесс) выполнены. Следующие шаги:
 
-1. CP7: установить Stable-Baselines3/PyTorch и обучить PPO (MaskablePPO) на
-   `TacticalEnv`; сравнение с `ScriptedCommander` на одних seed.
+1. CP5: пересоздание процедурной карты в `World.reset` для обучения на разных
+   картах; обмен контактами и шум обнаружения.
 2. CP6: стабильные id целей при нескольких контактах, расширение наблюдения
    (локальная карта, дедлайн).
-3. CP5: пересоздание процедурной карты в `World.reset` для обучения на разных
-   картах; обмен контактами и шум обнаружения.
-4. Подобрать награду и параметры PPO по результатам обучения.
+3. CP7: установить Stable-Baselines3/PyTorch и обучить PPO (MaskablePPO) на
+   `TacticalEnv` с `RewardConfig`; сравнение с `ScriptedCommander` на одних
+   seed и метриками `evaluate.py`.
+4. Подобрать веса награды и параметры PPO по результатам обучения.

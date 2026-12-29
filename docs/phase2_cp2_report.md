@@ -139,8 +139,14 @@ TacticalEnv(
 | `rejected_actions` | `dict[str, list[str]]` | объединённые отклонённые действия тиков кадра |
 | `decision_tick` | `int` | `world.tick` на момент принятия решения (0 для первого шага) |
 | `outcome` | `str` | метка исхода (`world.outcome.label`) |
+| `reward_breakdown` | `dict[str, float]` | компоненты награды кадра: `total`, `casualties`, `hold_progress`, `time`, `terminal` (**добавлен в CP3**) |
 
 ### 3.6. Награда (P-11)
+
+> Обновление CP3: формула вынесена в `environment/rewards.py`
+> (`RewardConfig`, `RewardModel`), добавляет `info["reward_breakdown"]` и
+> опциональные `hold_progress_weight` / `time_penalty`; значения по
+> умолчанию совпадают с описанием ниже. См. `docs/phase2_cp3_report.md`.
 
 Награда суммируется по тикам кадра:
 

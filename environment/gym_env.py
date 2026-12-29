@@ -1,0 +1,289 @@
+"""Gymnasium-среда TacticalAI (CP2).
+
+Один шаг среды — один цикл принятия решения, а не один тик `World`:
+индекс действия декодируется кодеком CP4, затем `World.step()` крутится
+до `frame_skip` тиков (по умолчанию `config.decision_interval = 5`) с
+досрочным разрывом кадра по правилам P-08:
+
+* появился новый id контакта у управляемого отделения;
+* действие `FIRE_AT`, а цель больше не видна;
+* действие отклонено миром (`rejected_actions`);
+* эпизод завершён (`done` / `truncated`).
+
+Правила отправки действий в кадре (P-07): `MOVE_TO`, `WITHDRAW_TO`, `HOLD`,
+`SET_POSTURE` отправляются один раз в начале кадра; `FIRE_AT` — каждый тик.
+
+Противники по умолчанию управляются скриптовой политикой через
+`ScriptedActionSource` (P-10). Политика агента получает только наблюдение
+`observe(view)` и маску `action_masks()`; `Director` не используется.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import gymnasium as gym
+from gymnasium import spaces
+
+from environment.action_source import ActionSource, ScriptedActionSource
+from environment.action_space import (
+    action_count,
+    action_mask,
+    decode_index,
+    passable_cells,
+)
+from environment.observations import observation_size, observe
+from simulation.actions import Action, ActionType
+from simulation.config import SimConfig
+from simulation.scenarios import build_scenario
+from simulation.units import Side, SquadState
+from simulation.world import Outcome, World
+
+# Коды причин досрочного завершения кадра (info["early_break"]).
+EARLY_BREAK_NEW_CONTACT = "new_contact"
+EARLY_BREAK_TARGET_LOST = "target_lost"
+EARLY_BREAK_REJECTED_ACTION = "rejected_action"
+EARLY_BREAK_DONE = "done"
+EARLY_BREAK_TRUNCATED = "truncated"
+
+# Награда за эпизод и штраф/бонус за потери (на тик, суммируется по кадру).
+WIN_REWARD = 1.0
+DRAW_REWARD = 0.0
+LOSS_REWARD = -1.0
+DEFAULT_CASUALTY_WEIGHT = 0.05
+
+
+def _other_side(side: Side) -> Side:
+    return Side.ENEMY if side is Side.FRIENDLY else Side.FRIENDLY
+
+
+class TacticalEnv(gym.Env):
+    """Дискретная среда боя «отделение против отделения».
+
+    Пространство действий — `Discrete(action_count(map_size))` (5 008 для
+    карты 50×50), наблюдение — `Box(-1, 1, (57,), float32)`. Маска допустимых
+    действий доступна через `action_masks()` (контракт `sb3-contrib`).
+    """
+
+    metadata = {"render_modes": []}
+
+    def __init__(
+        self,
+        scenario_id: str = "A",
+        seed: int | None = None,
+        config: SimConfig | None = None,
+        *,
+        squad_id: str = "blue-1",
+        frame_skip: int | None = None,
+        max_ticks: int | None = None,
+        opponent_sources: dict[str, ActionSource] | None = None,
+        casualty_weight: float = DEFAULT_CASUALTY_WEIGHT,
+    ) -> None:
+        super().__init__()
+        self.config = config if config is not None else SimConfig.load()
+        self.scenario_id = scenario_id
+        self.squad_id = squad_id
+        self.frame_skip = int(
+            self.config.decision_interval if frame_skip is None else frame_skip
+        )
+        if self.frame_skip < 1:
+            raise ValueError("frame_skip должен быть >= 1")
+        self.casualty_weight = float(casualty_weight)
+
+        self.world: World = build_scenario(
+            scenario_id,
+            seed=seed,
+            config=self.config,
+            max_ticks=max_ticks,
+        )
+        if squad_id not in self.world.squads:
+            raise ValueError(f"нет отделения {squad_id!r} в сценарии {scenario_id!r}")
+
+        other_ids = [sid for sid in self.world.squads if sid != squad_id]
+        if opponent_sources is None:
+            self.opponent_sources: dict[str, ActionSource] = {
+                sid: ScriptedActionSource() for sid in other_ids
+            }
+        else:
+            for sid in opponent_sources:
+                if sid == squad_id:
+                    raise ValueError("управляемое отделение не может быть противником")
+                if sid not in self.world.squads:
+                    raise ValueError(f"неизвестное отделение противника: {sid!r}")
+            self.opponent_sources = dict(opponent_sources)
+
+        self.action_space = spaces.Discrete(action_count(self.config.map_size))
+        self.observation_space = spaces.Box(
+            low=-1.0,
+            high=1.0,
+            shape=(observation_size(),),
+            dtype=np.float32,
+        )
+
+        self._known_contacts: set[str] = set()
+        self._passable: np.ndarray | None = None
+        self._done = False
+
+    # --- Gymnasium API -----------------------------------------------------
+
+    def reset(
+        self,
+        *,
+        seed: int | None = None,
+        options: dict | None = None,
+    ) -> tuple[np.ndarray, dict]:
+        """Сбросить мир и собственное состояние среды (Director не создаётся)."""
+        super().reset(seed=seed)
+        self.world.reset(seed=seed)
+        for source in self.opponent_sources.values():
+            source.reset(seed=self.world.seed)
+        self._known_contacts = set()
+        self._passable = None
+        self._done = False
+
+        view = self.world.view_for(self.squad_id)
+        self._passable = passable_cells(view)
+        observation = observe(view)
+        info = {
+            "ticks": 0,
+            "early_break": (),
+            "events": [],
+            "rejected_actions": {},
+            "decision_tick": int(self.world.tick),
+            "outcome": self.world.outcome.label,
+        }
+        return observation, info
+
+    def step(
+        self, action: int
+    ) -> tuple[np.ndarray, float, bool, bool, dict]:
+        """Выполнить один цикл решения: декодировать индекс и прокрутить кадр."""
+        if self._done or self.world.outcome is not Outcome.ONGOING:
+            raise RuntimeError("эпизод завершён, вызовите reset()")
+
+        decision_tick = int(self.world.tick)
+        decision_view = self.world.view_for(self.squad_id)
+        decoded = decode_index(action, decision_view)
+
+        # Известные контакты на момент данного решения (источник — SquadView).
+        self._known_contacts = {
+            contact.squad_id for contact in decision_view.visible_contacts()
+        }
+        opponent_actions = self._collect_opponent_actions()
+
+        own_side = self.world.squads[self.squad_id].side
+        enemy_side = _other_side(own_side)
+        own_casualties = self._casualties(own_side)
+        enemy_casualties = self._casualties(enemy_side)
+
+        ticks = 0
+        reasons: list[str] = []
+        events: list[str] = []
+        rejected: dict[str, list[str]] = {}
+        reward = 0.0
+        result = None
+
+        while ticks < self.frame_skip:
+            actions = self._frame_actions(decoded, opponent_actions, ticks)
+            result = self.world.step(actions)
+            ticks += 1
+            events.extend(result.events)
+            for sid, errors in result.rejected_actions.items():
+                rejected.setdefault(sid, []).extend(errors)
+
+            own_now = self._casualties(own_side)
+            enemy_now = self._casualties(enemy_side)
+            reward += (
+                (enemy_now - enemy_casualties) - (own_now - own_casualties)
+            ) * self.casualty_weight
+            own_casualties, enemy_casualties = own_now, enemy_now
+
+            current_view = self.world.view_for(self.squad_id)
+            current_ids = {
+                contact.squad_id for contact in current_view.visible_contacts()
+            }
+            if current_ids - self._known_contacts:
+                reasons.append(EARLY_BREAK_NEW_CONTACT)
+                self._known_contacts.update(current_ids)
+            if (
+                decoded.kind is ActionType.FIRE_AT
+                and current_view.contact_for(decoded.target_squad or "") is None
+            ):
+                reasons.append(EARLY_BREAK_TARGET_LOST)
+            if result.rejected_actions:
+                reasons.append(EARLY_BREAK_REJECTED_ACTION)
+            if result.done:
+                reasons.append(
+                    EARLY_BREAK_TRUNCATED if result.truncated else EARLY_BREAK_DONE
+                )
+            if reasons:
+                break
+
+        assert result is not None
+        if result.done:
+            reward += self._terminal_reward(own_side)
+            self._done = True
+
+        observation = observe(self.world.view_for(self.squad_id))
+        info = {
+            "ticks": ticks,
+            "early_break": tuple(reasons),
+            "events": events,
+            "rejected_actions": rejected,
+            "decision_tick": decision_tick,
+            "outcome": self.world.outcome.label,
+        }
+        return observation, float(reward), bool(result.terminated), bool(result.truncated), info
+
+    def action_masks(self) -> np.ndarray:
+        """Булева маска допустимых действий (5 008) для управляемого отделения."""
+        view = self.world.view_for(self.squad_id)
+        if self._passable is None:
+            self._passable = passable_cells(view)
+        return action_mask(view, passable=self._passable)
+
+    # --- внутренние помощники ---------------------------------------------
+
+    def _collect_opponent_actions(self) -> dict[str, Action]:
+        actions: dict[str, Action] = {}
+        for sid, source in self.opponent_sources.items():
+            squad = self.world.squads.get(sid)
+            if squad is None:
+                continue
+            if squad.state is SquadState.DESTROYED or squad.strength <= 0:
+                continue
+            actions[sid] = source.select(self.world.view_for(squad))
+        return actions
+
+    def _frame_actions(
+        self,
+        controlled_action: Action,
+        opponent_actions: dict[str, Action],
+        tick_index: int,
+    ) -> dict[str, Action]:
+        """Действия на тик кадра: FIRE_AT повторяется, остальные — один раз."""
+        actions: dict[str, Action] = {}
+        if tick_index == 0 or controlled_action.kind is ActionType.FIRE_AT:
+            actions[self.squad_id] = controlled_action
+        for sid, action in opponent_actions.items():
+            if tick_index == 0 or action.kind is ActionType.FIRE_AT:
+                actions[sid] = action
+        return actions
+
+    def _casualties(self, side: Side) -> int:
+        return sum(
+            squad.casualty_count
+            for squad in self.world.squads.values()
+            if squad.side is side
+        )
+
+    def _terminal_reward(self, own_side: Side) -> float:
+        if self.world.outcome is Outcome.DRAW:
+            return DRAW_REWARD
+        if self.world.outcome is Outcome.ONGOING:
+            return 0.0
+        winner = (
+            Side.FRIENDLY
+            if self.world.outcome is Outcome.FRIENDLY_WIN
+            else Side.ENEMY
+        )
+        return WIN_REWARD if winner is own_side else LOSS_REWARD

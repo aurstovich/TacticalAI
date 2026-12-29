@@ -434,11 +434,17 @@ def test_action_space_imports_are_limited():
 
 
 def test_environment_and_simulation_have_no_rl_imports():
-    forbidden = {"gymnasium", "stable_baselines3", "pygame"}
+    # CP2: gymnasium разрешён только слою environment и только в gym_env.py;
+    # stable_baselines3 и pygame не импортируются нигде в этих пакетах.
+    forbidden = {"stable_baselines3", "pygame"}
+    gym_allowed = {ROOT / "environment" / "gym_env.py"}
     for package in ("environment", "simulation", "ai"):
         for path in (ROOT / package).glob("*.py"):
             for module in _imported_modules(path):
-                assert module.split(".")[0] not in forbidden, f"{path.name} импортирует {module}"
+                root = module.split(".")[0]
+                assert root not in forbidden, f"{path.name} импортирует {module}"
+                if root == "gymnasium":
+                    assert path in gym_allowed, f"{path.name} импортирует {module}"
 
 
 def test_simulation_does_not_import_environment_or_ai():

@@ -5,15 +5,17 @@
 2026-12-29 (после выполнения CP2); 2026-12-29 (CP3 введён как этап
 «система наград, метрики и оценочный харнесс для TacticalEnv» — без
 SB3/PyTorch); 2026-12-29 (после выполнения CP5); 2026-12-29 (после
-выполнения CP6); 2026-12-29 (после выполнения CP7).
+выполнения CP6); 2026-12-29 (после выполнения CP7); 2026-12-29 (после
+выполнения CP8).
 
 Документ фиксирует **что решено**, **что решено предварительно**, **что
-отложено** и **какие ограничения действуют** при реализации CP2–CP7.
+отложено** и **какие ограничения действуют** при реализации CP2–CP8.
 Исходная редакция от 2026-12-10 сохранена как история решений; фактические
 статусы, коэффициенты и результаты проверок — в разделе 5 и в отчётах
 `docs/phase2_cp4_report.md` (CP4), `docs/phase2_cp2_report.md` (CP2),
 `docs/phase2_cp3_report.md` (CP3), `docs/phase2_cp5_report.md` (CP5),
-`docs/phase2_cp6_report.md` (CP6) и `docs/phase2_cp7_report.md` (CP7).
+`docs/phase2_cp6_report.md` (CP6), `docs/phase2_cp7_report.md` (CP7),
+`docs/phase2_cp8_diagnostics.md` и `docs/phase2_cp8_report.md` (CP8).
 
 Источники (детали не дублируются):
 
@@ -31,6 +33,8 @@ SB3/PyTorch); 2026-12-29 (после выполнения CP5); 2026-12-29 (по
 | `docs/phase2_cp5_report.md` | итоговый отчёт CP5: пересоздание карты в World.reset, тесты, метрики C |
 | `docs/phase2_cp6_report.md` | итоговый отчёт CP6: Observation v2 (352), ContactSlotTable, тесты, аудит |
 | `docs/phase2_cp7_report.md` | итоговый отчёт CP7: MaskablePPO, seed-поток, train.py/evaluate_ppo.py, smoke/main, анализ |
+| `docs/phase2_cp8_diagnostics.md` | CP8, этап A: диагностика наград CP7, truncated-эксплойт, трассы, факты и гипотезы |
+| `docs/phase2_cp8_report.md` | итоговый отчёт CP8: семантика terminated/truncated, reward design, эксперименты A–E, 200k, аудит |
 
 ---
 
@@ -194,8 +198,8 @@ CP2, 150 прогонов, 0 расхождений).
 | Пересоздание процедурной карты в `World.reset` | CP5 | **выполнено** (CP5): `World.set_map_factory`, `_build_map`, `reset` пересоздаёт карту; см. `docs/phase2_cp5_report.md` |
 | Оптимизация `find_path` (кэш маршрутов) | CP7 | **выполнено** (CP7): оптимизация горячего пути `find_path`/`is_connected`/`reachable_cells` через кэши `passable_mask`/`move_cost_mask` без изменения маршрутов (сверка 2000 случаев — 0 расхождений); см. `docs/phase2_cp7_report.md` |
 | Удаление/депрекация старого кодировщика | после CP4 | нужна обратная совместимость |
-| Multi-agent / self-play | после CP7 | **остаётся на потом**: первый один обучаемый агент реализован в CP7, но на текущей награде политика вырождается; self-play — после получения боеспособной политики |
-| Подбор весов награды под обучение | после CP7 | **первый прогон выполнен (CP7)**: на награде CP3 по умолчанию политика не открывает огонь (`FIRE_AT` 0 %, 0 побед у main 200k на A/B/C для обеих сторон); `RewardConfig`/`RewardModel`, метрики и харнесс готовы (CP3), подбор награды/исследования — следующий шаг по выводам `docs/phase2_cp7_report.md` |
+| Multi-agent / self-play | после CP8 | **остаётся на потом**: один обучаемый агент реализован (CP7), но награда/исследование в CP8 не дали боеспособной политики (0 побед, 0 огня во всех 10 запусках); self-play — после получения боеспособной политики |
+| Подбор весов награды под обучение | CP8 | **выполнено исследование (CP8)**: семантика terminated/truncated исправлена (W/D/L/T, truncated без терминальной награды и с bootstrap SB3), добавлены пресеты `cp8_a`…`cp8_d` (бой/БК, продвижение/удержание, время) и `ent_coef`; эксперименты A–E 50k и C/E2 200k дали 0 побед/0 огня/0 потерь противнику — reward design сам по себе не решил проблему; см. `docs/phase2_cp8_report.md`, следующий шаг — представление политики/действий и исследование (CP9) |
 | Установка PPO/SB3 и обучение | CP7 | **выполнено** (CP7): `torch==2.16.0+cpu`, `stable-baselines3==2.9.2`, `sb3-contrib==2.9.2` в `requirements-rl.txt`, `train.py`, `evaluate_ppo.py`, smoke 50k и основной эксперимент; см. `docs/phase2_cp7_report.md` |
 
 ---
@@ -468,3 +472,30 @@ C 25/24/1, 0 расхождений). Подробности — `docs/phase2_cp
 | C7-11 | Тесты CP7: `tests/test_training_env.py`, `tests/test_rl_training.py` (seed-поток, CP5-совместимость, `step_action`, `evaluate_source_policy`, артефакты, save/load модели, воспроизводимость обучения/оценки, CLI, требования); все старые тесты сохранены; независимый аудит `tester` | выполнено |
 
 Итоги CP7 и точные числа — в `docs/phase2_cp7_report.md`.
+
+---
+
+## 11. CP8 — reward design и семантика завершения (выполнено 2026-12-29)
+
+Основание: постановка CP8 (этапы A–E, тесты, аудит, документация).
+Диагностика — `docs/phase2_cp8_diagnostics.md`; результаты и аудит —
+`docs/phase2_cp8_report.md`.
+
+| ID | Решение | Статус |
+|---|---|---|
+| C8-01 | `environment/termination.py`: `NATURAL`/`TIME_LIMIT`/`ABORTED`/`ONGOING`; `info["termination_reason"]`; при `truncated` терминальная награда не начисляется, `world.outcome` (compare-forces) остаётся информационным; bootstrap выполняет SB3 (`TimeLimit.truncated` + `terminal_observation`) | реализовано |
+| C8-02 | Метрики W/D/L/T: `truncated` — отдельная категория T, не входит в W/D/L; `win_rate = wins / episodes`, `truncation_rate = truncated / episodes`; старые CP7 JSON не перезаписывались, CP7-модели переоценены под новой семантикой | реализовано |
+| C8-03 | `RewardConfig` расширен: `enemy_casualty_weight`, `own_casualty_weight`, `ammo_cost`, `objective_progress_weight`; `RewardBreakdown` — `ammo`, `objective_progress`; defaults CP3 сохранены; `casualty_weight`-совместимость сохранена | реализовано |
+| C8-04 | Potential-based shaping продвижения к цели: `F = gamma*phi(s') - phi(s)`, `phi = w*clip(1-d/d0,0,1)`, `phi(terminal)=0`; дисконтированная сумма по естественному эпизоду 0, по truncated `gamma^T*phi(s_T)>=0`; стояние на месте не даёт положительной награды | реализовано |
+| C8-05 | Пресеты `default`/`cp8_a` (база), `cp8_b` (потери 0.15/0.10, БК 0.001), `cp8_c` (+удержание 0.10, shaping 0.25), `cp8_d` (+время 0.002); `train.py` — `--reward-preset`, `--ent-coef`, сводка `reward_preset`/`reward_config`/`ent_coef`; `evaluate_ppo.py` — `--reward-preset`, `--gamma` | реализовано |
+| C8-06 | Метрики CP8: W/D/L/T, reward и его компоненты, длина/тики, terminated/truncated, доли `FIRE_AT`/`MOVE_TO`/`WITHDRAW_TO`/`HOLD`/`SET_POSTURE`, свои/чужие потери, БК, эффективность БК, достижение цели и `max_hold_progress`, повтор действий; в логах — entropy/explained variance/value loss/policy loss/clip fraction | реализовано |
+| C8-07 | Контролируемые эксперименты: CP8-A (50k, база+truncated), CP8-B (50k, бой), CP8-C (50k и 200k, тактика), CP8-D (50k, время), CP8-E (50k: `ent_coef` 0.01/0.03/0.10/0.30 на C; 200k: 0.03). Одинаковые seed обучения (42)/оценки (1..10), A/B/C, `blue-1`/`red-1`, сравнение со `ScriptedActionSource`; сохранены модели/чекпоинты/логи каждого запуска, CP7 не тронут | выполнено |
+| C8-08 | Результат: 0 побед, 0 огня, 0 потерь противнику, 0 БК во всех 10 запусках (0/60 или 0/60 с T); scripted — 27 W/4 D/27 L/2 T. CP7 smoke truncated-«победы» (15) исправлены; reward design и `ent_coef` сами по себе не решили проблему; подтверждённые механизмы и гипотезы разделены в отчёте | зафиксировано (отрицательный результат) |
+| C8-09 | Не менялись: боевая механика, `Discrete(5008)`, action encoding/decoding, observation v2, генерация карт, обнаружение, seed-поток CP5–CP7 | соблюдено |
+| C8-10 | Тесты: `tests/test_cp8_rewards.py` (55 тестов: компоненты/сумма/валидация всех полей, терминалы, отсутствие награды за выстрел, отсутствие двойного начисления, potential shaping, W/D/L/T, DummyVecEnv bootstrap, метрики действий, пресеты, plumbing train/evaluate); обновлены ожидания тестов старой семантики truncated и старого набора ключей breakdown; итого 421 тест (414 быстрых + 7 медленных) | выполнено |
+| C8-11 | Независимый аудит `tester` (сессия `ses_d3eddcc18ffeA7DTj9q1UsJH2L`): первичный — 7/7 блоков PASS, критичных багов нет; неблокирующие замечания (счётчики тестов, pooled-агрегация действий/повторов, достижение цели/удержание, формулировки, мелочи API/тестов) исправлены; повторный аудит — 8/8 пунктов PASS, новых функциональных проблем нет; подробности — раздел 9 `docs/phase2_cp8_report.md` | PASS |
+
+Следующий этап рекомендуется как отдельный CP9 по факторизованной/
+иерархической политике, behavior-cloning warm-start и/или curriculum
+исследования `FIRE_AT`, а не очередная итерация весов награды на текущем
+`Discrete(5008)` (см. раздел 10 `docs/phase2_cp8_report.md`).

@@ -65,6 +65,27 @@ def action_count(map_size: int, max_contacts: int = MAX_CONTACT_SLOTS) -> int:
     return _fire_base(map_size) + int(max_contacts)
 
 
+def action_kind_from_index(index: int, map_size: int) -> ActionType:
+    """Тип действия по плоскому индексу (CP8: статистика долей действий).
+
+    Не декодирует параметры и слоты контактов: только диапазон индекса.
+    Индекс вне [0, action_count(map_size)) даёт ValueError.
+    """
+    index = int(index)
+    total = action_count(map_size)
+    if index < 0 or index >= total:
+        raise ValueError(f"индекс действия {index} вне диапазона [0, {total})")
+    if index == HOLD_INDEX:
+        return ActionType.HOLD
+    if index < _posture_base(map_size):
+        return ActionType.MOVE_TO
+    if index < _withdraw_base(map_size):
+        return ActionType.SET_POSTURE
+    if index < _fire_base(map_size):
+        return ActionType.WITHDRAW_TO
+    return ActionType.FIRE_AT
+
+
 def _cell_index(position, map_size: int) -> int:
     """Канонический номер клетки для абсолютной позиции (x, y)."""
     x = int(round(float(position[0])))

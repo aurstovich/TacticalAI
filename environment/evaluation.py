@@ -19,11 +19,18 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+import math
 import statistics
 from typing import Any
 
 import numpy as np
 
+from environment.action_space import action_kind_from_index
+from environment.termination import (
+    NATURAL as TERMINATION_NATURAL,
+    ONGOING as TERMINATION_ONGOING,
+    TIME_LIMIT as TERMINATION_TIME_LIMIT,
+)
 from simulation.units import Side
 from simulation.world import Outcome
 
@@ -76,8 +83,23 @@ def _side_ammo(world, side: Side) -> float:
     )
 
 
-def _result_for(outcome: Outcome, own_side: Side) -> str:
-    if outcome is Outcome.ONGOING:
+def _result_for(
+    outcome: Outcome,
+    own_side: Side,
+    *,
+    terminated: bool = True,
+    truncated: bool = False,
+) -> str:
+    """Итог эпизода для W/D/L/T (CP8).
+
+    Обрыв по лимиту времени (truncated) — отдельная категория ``truncated``:
+    он не превращается в победу/поражение/ничью независимо от того, что
+    вернул ``World._compare_forces()``. W/D/L считаются только для
+    естественного завершения (terminated).
+    """
+    if truncated:
+        return "truncated"
+    if not terminated or outcome is Outcome.ONGOING:
         return "ongoing"
     if outcome is Outcome.DRAW:
         return "draw"
@@ -95,7 +117,7 @@ class EpisodeMetrics:
     steps: int
     ticks: int
     outcome: Outcome
-    result: str  # "win" | "draw" | "loss" | "ongoing"
+    result: str  # "win" | "draw" | "loss" | "truncated" | "ongoing"
     terminated: bool
     truncated: bool
     total_reward: float
@@ -112,16 +134,42 @@ class EpisodeMetrics:
     early_breaks: dict[str, int] = field(default_factory=dict)
     rejected_actions: int = 0
     path_not_found: int = 0
+    reward_ammo: float = 0.0
+    reward_objective_progress: float = 0.0
+    action_counts: dict[str, int] = field(default_factory=dict)
+    repeated_actions: int = 0
+    max_hold_progress: int = 0
+    reached_objective: bool = False
 
     @property
     def outcome_label(self) -> str:
         return self.outcome.label
 
     @property
+    def termination_reason(self) -> str:
+        if self.truncated:
+            return TERMINATION_TIME_LIMIT
+        if self.terminated:
+            return TERMINATION_NATURAL
+        return TERMINATION_ONGOING
+
+    @property
+    def action_share(self) -> dict[str, float]:
+        total = sum(self.action_counts.values())
+        if total == 0:
+            return {}
+        return {
+            kind: count / total
+            for kind, count in sorted(self.action_counts.items())
+        }
+
+    @property
     def reward_breakdown(self) -> dict[str, float]:
         return {
             "casualties": float(self.reward_casualties),
+            "ammo": float(self.reward_ammo),
             "hold_progress": float(self.reward_hold_progress),
+            "objective_progress": float(self.reward_objective_progress),
             "time": float(self.reward_time),
             "terminal": float(self.reward_terminal),
         }
@@ -136,6 +184,7 @@ class EpisodeMetrics:
             "outcome": self.outcome.name,
             "outcome_label": self.outcome.label,
             "result": self.result,
+            "termination_reason": self.termination_reason,
             "terminated": self.terminated,
             "truncated": self.truncated,
             "total_reward": float(self.total_reward),
@@ -149,6 +198,11 @@ class EpisodeMetrics:
             "early_breaks": dict(self.early_breaks),
             "rejected_actions": self.rejected_actions,
             "path_not_found": self.path_not_found,
+            "action_counts": dict(sorted(self.action_counts.items())),
+            "action_share": self.action_share,
+            "repeated_actions": self.repeated_actions,
+            "max_hold_progress": self.max_hold_progress,
+            "reached_objective": self.reached_objective,
         }
 
 
@@ -159,7 +213,7 @@ def _evaluate_with_stepper(
     seed: int | None,
     policy_name: str,
 ) -> EpisodeMetrics:
-    """Общий цикл сбора метрик; step_once(observation) делает один шаг env."""
+    """Общий цикл сбора метрик; step_once(observation) -> (kind, signature, шаг env)."""
     observation, _ = env.reset(seed=seed)
     world = env.world
     own_side = world.squads[env.squad_id].side
@@ -169,12 +223,21 @@ def _evaluate_with_stepper(
     initial_own_ammo = _side_ammo(world, own_side)
     initial_enemy_ammo = _side_ammo(world, enemy_side)
 
+    objective_point = None
+    hold_radius = None
+    if world.objectives:
+        point = world.objectives[0]
+        objective_point = (float(point[0]), float(point[1]))
+        hold_radius = float(world.victory.objective_radius)
+
     steps = 0
     ticks = 0
     total_reward = 0.0
     breakdown_totals = {
         "casualties": 0.0,
+        "ammo": 0.0,
         "hold_progress": 0.0,
+        "objective_progress": 0.0,
         "time": 0.0,
         "terminal": 0.0,
     }
@@ -185,9 +248,36 @@ def _evaluate_with_stepper(
     max_contacts = 0
     terminated = False
     truncated = False
+    action_counts: Counter[str] = Counter()
+    repeated_actions = 0
+    previous_signature = None
+    max_hold_progress = 0
+    reached_objective = False
 
+    def update_tactical_state() -> None:
+        nonlocal max_hold_progress, reached_objective
+        max_hold_progress = max(
+            max_hold_progress,
+            int(world.hold_progress.get(env.squad_id, 0)),
+        )
+        if objective_point is not None and not reached_objective:
+            squad = world.squads.get(env.squad_id)
+            if squad is not None:
+                distance = math.dist(
+                    (float(squad.position[0]), float(squad.position[1])),
+                    objective_point,
+                )
+                if distance <= float(hold_radius):
+                    reached_objective = True
+
+    update_tactical_state()
     while True:
-        observation, reward, terminated, truncated, info = step_once(observation)
+        label, signature, step_result = step_once(observation)
+        observation, reward, terminated, truncated, info = step_result
+        action_counts[str(label)] += 1
+        if previous_signature is not None and signature == previous_signature:
+            repeated_actions += 1
+        previous_signature = signature
         steps += 1
         ticks += int(info["ticks"])
         total_reward += float(reward)
@@ -205,6 +295,7 @@ def _evaluate_with_stepper(
         if contacts and first_contact_tick is None:
             first_contact_tick = int(world.tick)
         max_contacts = max(max_contacts, len(contacts))
+        update_tactical_state()
         if terminated or truncated:
             break
 
@@ -216,7 +307,12 @@ def _evaluate_with_stepper(
         steps=steps,
         ticks=ticks,
         outcome=outcome,
-        result=_result_for(outcome, own_side),
+        result=_result_for(
+            outcome,
+            own_side,
+            terminated=bool(terminated),
+            truncated=bool(truncated),
+        ),
         terminated=bool(terminated),
         truncated=bool(truncated),
         total_reward=float(total_reward),
@@ -233,6 +329,12 @@ def _evaluate_with_stepper(
         early_breaks=dict(sorted(early_breaks.items())),
         rejected_actions=rejected_actions,
         path_not_found=path_not_found,
+        reward_ammo=float(breakdown_totals["ammo"]),
+        reward_objective_progress=float(breakdown_totals["objective_progress"]),
+        action_counts=dict(sorted(action_counts.items())),
+        repeated_actions=repeated_actions,
+        max_hold_progress=max_hold_progress,
+        reached_objective=reached_objective,
     )
 
 
@@ -248,7 +350,9 @@ def evaluate_episode(
     def step_once(observation):
         mask = env.action_masks()
         action = int(policy(observation, mask))
-        return env.step(action)
+        label = action_kind_from_index(action, env.config.map_size).name
+        result = env.step(action)
+        return label, ("index", action), result
 
     return _evaluate_with_stepper(
         env, step_once, seed=seed, policy_name=policy_name
@@ -272,7 +376,16 @@ def evaluate_source_episode(
 
     def step_once(observation):
         view = env.world.view_for(env.squad_id)
-        return env.step_action(source.select(view))
+        action = source.select(view)
+        label = action.kind.name
+        signature = (
+            label,
+            action.target_pos,
+            action.target_squad,
+            None if action.posture is None else action.posture.name,
+        )
+        result = env.step_action(action)
+        return label, signature, result
 
     return _evaluate_with_stepper(
         env, step_once, seed=seed, policy_name=policy_name
@@ -317,6 +430,10 @@ class EvaluationReport:
     def truncated_count(self) -> int:
         return sum(1 for episode in self.episodes if episode.truncated)
 
+    @property
+    def terminated_count(self) -> int:
+        return sum(1 for episode in self.episodes if episode.terminated)
+
     def _rate(self, count: int) -> float:
         return count / self.count
 
@@ -331,6 +448,10 @@ class EvaluationReport:
     @property
     def loss_rate(self) -> float:
         return self._rate(self.losses)
+
+    @property
+    def truncation_rate(self) -> float:
+        return self._rate(self.truncated_count)
 
     @property
     def mean_reward(self) -> float:
@@ -354,7 +475,11 @@ class EvaluationReport:
     def mean_reward_breakdown(self) -> dict[str, float]:
         return {
             "casualties": statistics.fmean(ep.reward_casualties for ep in self.episodes),
+            "ammo": statistics.fmean(ep.reward_ammo for ep in self.episodes),
             "hold_progress": statistics.fmean(ep.reward_hold_progress for ep in self.episodes),
+            "objective_progress": statistics.fmean(
+                ep.reward_objective_progress for ep in self.episodes
+            ),
             "time": statistics.fmean(ep.reward_time for ep in self.episodes),
             "terminal": statistics.fmean(ep.reward_terminal for ep in self.episodes),
         }
@@ -434,6 +559,75 @@ class EvaluationReport:
     def mean_path_not_found(self) -> float:
         return statistics.fmean(ep.path_not_found for ep in self.episodes)
 
+    @property
+    def action_counts(self) -> dict[str, int]:
+        """Суммарные счётчики типов действий по всем эпизодам (CP8)."""
+        totals: Counter[str] = Counter()
+        for episode in self.episodes:
+            totals.update(episode.action_counts)
+        return dict(sorted(totals.items()))
+
+    @property
+    def action_share(self) -> dict[str, float]:
+        """Доли типов действий (0..1) от общего числа шагов (CP8)."""
+        totals = self.action_counts
+        total = sum(totals.values())
+        if total == 0:
+            return {}
+        return {kind: count / total for kind, count in totals.items()}
+
+    @property
+    def fire_share(self) -> float:
+        return self.action_share.get("FIRE_AT", 0.0)
+
+    @property
+    def move_share(self) -> float:
+        return self.action_share.get("MOVE_TO", 0.0)
+
+    @property
+    def withdraw_share(self) -> float:
+        return self.action_share.get("WITHDRAW_TO", 0.0)
+
+    @property
+    def hold_share(self) -> float:
+        return self.action_share.get("HOLD", 0.0)
+
+    @property
+    def set_posture_share(self) -> float:
+        return self.action_share.get("SET_POSTURE", 0.0)
+
+    @property
+    def repeat_action_rate(self) -> float:
+        """Доля шагов с повтором сигнатуры предыдущего действия (CP8).
+
+        Знаменатель — число шагов, для которых есть предыдущий шаг в том же
+        эпизоде: sum(max(steps - 1, 0)). Повтор — точное совпадение сигнатуры
+        (индекс для PPO; тип+параметры для ActionSource).
+        """
+        comparisons = sum(max(ep.steps - 1, 0) for ep in self.episodes)
+        if comparisons <= 0:
+            return 0.0
+        repeats = sum(ep.repeated_actions for ep in self.episodes)
+        return repeats / comparisons
+
+    @property
+    def mean_max_hold_progress(self) -> float:
+        return statistics.fmean(ep.max_hold_progress for ep in self.episodes)
+
+    @property
+    def objective_reach_rate(self) -> float:
+        """Доля эпизодов, где управляемое отделение достигало радиуса цели."""
+        return statistics.fmean(1.0 if ep.reached_objective else 0.0 for ep in self.episodes)
+
+    @property
+    def enemy_casualties_per_100_ammo(self) -> float:
+        """Эффективность БК: потери противника на 100 единиц своего расхода БК."""
+        own_ammo = sum(ep.own_ammo_spent for ep in self.episodes)
+        if own_ammo <= 0.0:
+            return 0.0
+        enemy_casualties = sum(ep.enemy_casualties for ep in self.episodes)
+        return 100.0 * enemy_casualties / own_ammo
+
     def summary(self) -> dict[str, Any]:
         return {
             "scenario_id": self.scenario_id,
@@ -443,9 +637,11 @@ class EvaluationReport:
             "draws": self.draws,
             "losses": self.losses,
             "truncated": self.truncated_count,
+            "terminated": self.terminated_count,
             "win_rate": self.win_rate,
             "draw_rate": self.draw_rate,
             "loss_rate": self.loss_rate,
+            "truncation_rate": self.truncation_rate,
             "mean_reward": self.mean_reward,
             "mean_reward_per_step": self.mean_reward_per_step,
             "mean_reward_per_tick": self.mean_reward_per_tick,
@@ -466,6 +662,17 @@ class EvaluationReport:
             "early_break_counts": self.early_break_counts,
             "mean_rejected_actions": self.mean_rejected_actions,
             "mean_path_not_found": self.mean_path_not_found,
+            "action_counts": self.action_counts,
+            "action_share": self.action_share,
+            "fire_share": self.fire_share,
+            "move_share": self.move_share,
+            "withdraw_share": self.withdraw_share,
+            "hold_share": self.hold_share,
+            "set_posture_share": self.set_posture_share,
+            "repeat_action_rate": self.repeat_action_rate,
+            "mean_max_hold_progress": self.mean_max_hold_progress,
+            "objective_reach_rate": self.objective_reach_rate,
+            "enemy_casualties_per_100_ammo": self.enemy_casualties_per_100_ammo,
         }
 
     def to_dict(self, *, include_episodes: bool = True) -> dict[str, Any]:
@@ -542,11 +749,22 @@ def format_report(report: EvaluationReport) -> str:
             f"  Исходы: побед {report.wins} ({100.0 * report.win_rate:.1f}%), "
             f"ничьих {report.draws} ({100.0 * report.draw_rate:.1f}%), "
             f"поражений {report.losses} ({100.0 * report.loss_rate:.1f}%), "
-            f"truncated {report.truncated_count}",
+            f"truncated (лимит времени, не W/D/L) {report.truncated_count} "
+            f"({100.0 * report.truncation_rate:.1f}%)",
             f"  Награда: средняя {report.mean_reward:.3f} "
             f"(за шаг {report.mean_reward_per_step:.4f}, за тик {report.mean_reward_per_tick:.4f}); "
-            f"компоненты: потери {mb['casualties']:.3f}, удержание {mb['hold_progress']:.3f}, "
+            f"компоненты: потери {mb['casualties']:.3f}, БК {mb['ammo']:.3f}, "
+            f"удержание {mb['hold_progress']:.3f}, продвижение {mb['objective_progress']:.3f}, "
             f"время {mb['time']:.3f}, исход {mb['terminal']:.3f}",
+            f"  Действия: FIRE_AT {100.0 * report.fire_share:.1f}%, "
+            f"MOVE_TO {100.0 * report.move_share:.1f}%, "
+            f"WITHDRAW_TO {100.0 * report.withdraw_share:.1f}%, "
+            f"HOLD {100.0 * report.hold_share:.1f}%, "
+            f"SET_POSTURE {100.0 * report.set_posture_share:.1f}%; "
+            f"повтор действия {100.0 * report.repeat_action_rate:.1f}%; "
+            f"достижение цели {100.0 * report.objective_reach_rate:.1f}% "
+            f"(средний max hold {report.mean_max_hold_progress:.1f}); "
+            f"потерь противника на 100 БК {report.enemy_casualties_per_100_ammo:.2f}",
             f"  Шаги: {report.mean_steps:.1f}; тики: {report.mean_ticks:.1f} "
             f"(min {report.min_ticks}, max {report.max_ticks}; "
             f"{report.mean_ticks_per_step:.2f} тиков/шаг)",

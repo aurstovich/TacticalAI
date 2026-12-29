@@ -117,7 +117,15 @@ def test_breakdown_addition_and_to_dict():
     assert total.total == pytest.approx(1.29)
     data = total.to_dict()
     assert data["total"] == pytest.approx(1.29)
-    assert set(data) == {"total", "casualties", "hold_progress", "time", "terminal"}
+    assert set(data) == {
+        "total",
+        "casualties",
+        "ammo",
+        "hold_progress",
+        "objective_progress",
+        "time",
+        "terminal",
+    }
     with pytest.raises(TypeError):
         _ = first + 1  # type: ignore[operator]
 
@@ -147,7 +155,15 @@ def test_env_default_reward_config_and_breakdown(config):
     _, reward, terminated, truncated, info = env.step(0)
     assert reward == 0.0
     breakdown = info["reward_breakdown"]
-    assert set(breakdown) == {"total", "casualties", "hold_progress", "time", "terminal"}
+    assert set(breakdown) == {
+        "total",
+        "casualties",
+        "ammo",
+        "hold_progress",
+        "objective_progress",
+        "time",
+        "terminal",
+    }
     assert breakdown["total"] == reward
     assert breakdown["terminal"] == 0.0
     assert not terminated and not truncated

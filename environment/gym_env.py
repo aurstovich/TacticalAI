@@ -1,4 +1,4 @@
-"""Gymnasium-среда TacticalAI (CP2, CP5, CP6).
+"""Gymnasium-среда TacticalAI (CP2, CP5, CP6, CP8).
 
 Один шаг среды — один цикл принятия решения, а не один тик `World`:
 индекс действия декодируется кодеком CP4, затем `World.step()` крутится
@@ -22,9 +22,20 @@ CP6: среда владеет `ContactSlotTable` (стабильные слот
 эпизод). Таблица обновляется в моменты формирования наблюдения и маски, а
 один и тот же порядок слотов передаётся в `observe`, `action_mask`,
 `decode_index`, `encode_index`.
+
+CP8: семантика terminated/truncated и расширенная награда. Естественное
+завершение (`terminated=True`) начисляет терминальную награду по исходу;
+обрыв по лимиту тиков (`truncated=True`) терминальной награды не получает —
+исход `World._compare_forces()` остаётся информационным и не превращается в
+победу/поражение (Gymnasium bootstrap в PPO). В `info` добавлено
+`termination_reason` (`natural`/`time_limit`/None), в награду — компоненты
+`ammo` и `objective_progress` (potential-based shaping; `gamma` задаётся
+параметром среды).
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import gymnasium as gym
@@ -53,6 +64,8 @@ from environment.rewards import (
     RewardConfig,
     RewardModel,
 )
+from environment.termination import NATURAL as TERMINATION_NATURAL
+from environment.termination import TIME_LIMIT as TERMINATION_TIME_LIMIT
 from simulation.actions import Action, ActionType
 from simulation.config import SimConfig
 from simulation.scenarios import build_scenario
@@ -106,6 +119,7 @@ class TacticalEnv(gym.Env):
         reward_config: RewardConfig | None = None,
         observation_version: int = OBSERVATION_VERSION,
         world: World | None = None,
+        gamma: float = 0.99,
     ) -> None:
         super().__init__()
         if world is not None:
@@ -140,6 +154,10 @@ class TacticalEnv(gym.Env):
             reward_config = RewardConfig(casualty_weight=weight)
         self.reward_config = reward_config
         self.reward_model = RewardModel(reward_config)
+        gamma_value = float(gamma)
+        if not (0.0 < gamma_value <= 1.0) or not math.isfinite(gamma_value):
+            raise ValueError("gamma должен быть в (0, 1]")
+        self.gamma = gamma_value
 
         if squad_id not in self.world.squads:
             raise ValueError(f"нет отделения {squad_id!r} в мире")
@@ -172,6 +190,9 @@ class TacticalEnv(gym.Env):
         self._known_contacts: set[str] = set()
         self._passable: np.ndarray | None = None
         self._done = False
+        self._objective_point_pos: tuple[float, float] | None = None
+        self._objective_initial_distance: float | None = None
+        self._objective_prev_potential: float = 0.0
 
     @property
     def casualty_weight(self) -> float:
@@ -195,6 +216,20 @@ class TacticalEnv(gym.Env):
         self._passable = None
         self._done = False
         self.contact_slots.reset()
+        # CP8: потенциал продвижения к цели отсчитывается от состояния reset.
+        self._objective_point_pos = self._objective_point()
+        if self._objective_point_pos is not None:
+            squad = self.world.squads[self.squad_id]
+            self._objective_initial_distance = math.dist(
+                (float(squad.position[0]), float(squad.position[1])),
+                self._objective_point_pos,
+            )
+        else:
+            self._objective_initial_distance = None
+        self._objective_prev_potential = self.reward_model.objective_potential(
+            self._objective_initial_distance,
+            self._objective_initial_distance,
+        )
 
         view = self.world.view_for(self.squad_id)
         self._passable = passable_cells(view)
@@ -211,6 +246,7 @@ class TacticalEnv(gym.Env):
             "rejected_actions": {},
             "decision_tick": int(self.world.tick),
             "outcome": self.world.outcome.label,
+            "termination_reason": None,
             "reward_breakdown": RewardBreakdown().to_dict(),
         }
         return observation, info
@@ -264,6 +300,7 @@ class TacticalEnv(gym.Env):
         enemy_side = _other_side(own_side)
         own_casualties = self._casualties(own_side)
         enemy_casualties = self._casualties(enemy_side)
+        own_ammo = self._ammo(own_side)
         hold_progress = int(self.world.hold_progress.get(self.squad_id, 0))
 
         ticks = 0
@@ -283,14 +320,17 @@ class TacticalEnv(gym.Env):
 
             own_now = self._casualties(own_side)
             enemy_now = self._casualties(enemy_side)
+            own_ammo_now = self._ammo(own_side)
             hold_now = int(self.world.hold_progress.get(self.squad_id, 0))
             breakdown = breakdown + self.reward_model.tick_breakdown(
                 own_casualties_delta=own_now - own_casualties,
                 enemy_casualties_delta=enemy_now - enemy_casualties,
                 hold_progress_delta=hold_now - hold_progress,
                 ticks=1,
+                own_ammo_spent=own_ammo - own_ammo_now,
             )
             own_casualties, enemy_casualties = own_now, enemy_now
+            own_ammo = own_ammo_now
             hold_progress = hold_now
 
             current_view = self.world.view_for(self.squad_id)
@@ -315,11 +355,32 @@ class TacticalEnv(gym.Env):
                 break
 
         assert result is not None
+        termination_reason: str | None = None
         if result.done:
-            breakdown = breakdown + self.reward_model.terminal_breakdown(
-                self.world.outcome, own_side
-            )
             self._done = True
+            if result.terminated:
+                termination_reason = TERMINATION_NATURAL
+                # Терминальная награда — только за игровой исход.
+                breakdown = breakdown + self.reward_model.terminal_breakdown(
+                    self.world.outcome, own_side
+                )
+            else:
+                # Лимит тиков: исход не начисляется как победа/поражение;
+                # PPO/SB3 bootstrap-ит стоимость последнего наблюдения.
+                termination_reason = TERMINATION_TIME_LIMIT
+
+        # Potential-based shaping продвижения к цели (CP8-C/D).
+        if float(self.reward_config.objective_progress_weight) > 0.0:
+            next_potential = (
+                0.0 if result.terminated else self._current_objective_potential()
+            )
+            shaping = self.reward_model.objective_shaping(
+                self._objective_prev_potential,
+                next_potential,
+                self.gamma,
+            )
+            breakdown = breakdown + RewardBreakdown(objective_progress=shaping)
+            self._objective_prev_potential = next_potential
 
         reward = float(breakdown.total)
         final_view = self.world.view_for(self.squad_id)
@@ -336,6 +397,7 @@ class TacticalEnv(gym.Env):
             "rejected_actions": rejected,
             "decision_tick": decision_tick,
             "outcome": self.world.outcome.label,
+            "termination_reason": termination_reason,
             "reward_breakdown": breakdown.to_dict(),
         }
         return observation, reward, bool(result.terminated), bool(result.truncated), info
@@ -386,4 +448,38 @@ class TacticalEnv(gym.Env):
             squad.casualty_count
             for squad in self.world.squads.values()
             if squad.side is side
+        )
+
+    def _ammo(self, side: Side) -> float:
+        return float(
+            sum(
+                squad.ammo
+                for squad in self.world.squads.values()
+                if squad.side is side
+            )
+        )
+
+    def _objective_point(self) -> tuple[float, float] | None:
+        """Цель для shaping: приказ отделения, иначе первая точка сценария."""
+        squad = self.world.squads[self.squad_id]
+        order = getattr(squad, "current_order", None)
+        objective = getattr(order, "objective_pos", None)
+        if objective is not None:
+            return (float(objective[0]), float(objective[1]))
+        if self.world.objectives:
+            point = self.world.objectives[0]
+            return (float(point[0]), float(point[1]))
+        return None
+
+    def _current_objective_potential(self) -> float:
+        if self._objective_point_pos is None:
+            return 0.0
+        squad = self.world.squads[self.squad_id]
+        distance = math.dist(
+            (float(squad.position[0]), float(squad.position[1])),
+            self._objective_point_pos,
+        )
+        return self.reward_model.objective_potential(
+            distance,
+            self._objective_initial_distance,
         )

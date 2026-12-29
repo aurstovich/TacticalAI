@@ -1,4 +1,4 @@
-"""Обучение MaskablePPO на TacticalEnv (CP7).
+"""Обучение MaskablePPO на TacticalEnv (CP7, CP8: reward presets и ent_coef).
 
 Установка RL-зависимостей (CPU-only):
     .\\.venv\\Scripts\\python.exe -m pip install -r requirements-rl.txt
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -40,6 +41,7 @@ from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.monitor import Monitor
 
 from environment.gym_env import TacticalEnv
+from environment.rewards import REWARD_PRESETS, RewardConfig, get_reward_preset
 from environment.training_env import SeedStreamWrapper
 from simulation.config import SimConfig
 
@@ -98,12 +100,38 @@ def train_agent(
     net_arch: tuple[int, int] = (128, 128),
     device: str = "cpu",
     verbose: int = 0,
+    reward_preset: str | None = None,
+    reward_config: RewardConfig | None = None,
+    ent_coef: float = 0.0,
 ) -> dict:
-    """Обучить MaskablePPO и сохранить модель/чекпоинты/логи; вернуть сводку."""
+    """Обучить MaskablePPO и сохранить модель/чекпоинты/логи; вернуть сводку.
+
+    CP8: ``reward_preset`` (см. environment.rewards.REWARD_PRESETS) или явный
+    ``reward_config`` задаёт функцию награды; ``ent_coef`` — коэффициент
+    энтропийного бонуса MaskablePPO (по умолчанию 0.0, как в CP7).
+    """
     if int(timesteps) < 1:
         raise ValueError("timesteps должен быть >= 1")
     if int(checkpoint_freq) < 0:
         raise ValueError("checkpoint_freq должен быть >= 0")
+    if reward_preset is not None and reward_config is not None:
+        raise ValueError("нельзя задавать одновременно reward_preset и reward_config")
+    if reward_preset is not None:
+        preset = get_reward_preset(reward_preset)
+        resolved_reward_config = preset.config
+        reward_preset_name: str | None = preset.name
+    elif reward_config is not None:
+        resolved_reward_config = reward_config
+        reward_preset_name = None
+    else:
+        resolved_reward_config = RewardConfig()
+        reward_preset_name = "default"
+    ent_value = float(ent_coef)
+    if not math.isfinite(ent_value) or ent_value < 0.0:
+        raise ValueError("ent_coef должен быть конечным числом >= 0")
+    gamma_value = float(gamma)
+    if not math.isfinite(gamma_value) or not (0.0 < gamma_value <= 1.0):
+        raise ValueError("gamma должен быть в (0, 1]")
     seed = int(seed)
     name = run_name or DEFAULT_RUN_NAME.format(seed=seed)
     model_dir = Path(models_dir) / name
@@ -123,6 +151,8 @@ def train_agent(
         config=sim_config,
         frame_skip=frame_skip,
         max_ticks=max_ticks,
+        reward_config=resolved_reward_config,
+        gamma=gamma_value,
     )
     stream_env = SeedStreamWrapper(env, seed=seed)
     monitored_env = Monitor(
@@ -137,8 +167,9 @@ def train_agent(
         n_steps=int(n_steps),
         batch_size=int(batch_size),
         n_epochs=int(n_epochs),
-        gamma=float(gamma),
+        gamma=gamma_value,
         gae_lambda=float(gae_lambda),
+        ent_coef=ent_value,
         policy_kwargs={
             "net_arch": {"pi": list(net_arch), "vf": list(net_arch)},
         },
@@ -197,18 +228,22 @@ def train_agent(
         "logs_dir": str(log_dir),
         "metrics_path": str(log_dir / "metrics.json"),
         "seed_history_path": str(log_dir / "seed_history.json"),
+        "reward_preset": reward_preset_name,
+        "reward_config": resolved_reward_config.to_dict(),
         "hyperparameters": {
             "n_steps": int(n_steps),
             "batch_size": int(batch_size),
             "n_epochs": int(n_epochs),
             "learning_rate": float(learning_rate),
-            "gamma": float(gamma),
+            "gamma": gamma_value,
             "gae_lambda": float(gae_lambda),
+            "ent_coef": ent_value,
             "net_arch": list(net_arch),
             "frame_skip": env.frame_skip,
             "observation_version": env.observation_version,
             "max_ticks": env.world.max_ticks,
             "device": device,
+            "reward_preset": reward_preset_name,
         },
     }
     (log_dir / "training_summary.json").write_text(
@@ -221,7 +256,7 @@ def train_agent(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Tactical AI — обучение MaskablePPO на TacticalEnv (CP7)"
+        description="Tactical AI — обучение MaskablePPO на TacticalEnv (CP7/CP8)"
     )
     parser.add_argument("--timesteps", type=int, default=50_000)
     parser.add_argument("--scenario", default="C", choices=["A", "B", "C", "symmetric"])
@@ -242,6 +277,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--net-arch", type=int, nargs=2, default=[128, 128])
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--verbose", type=int, default=0)
+    parser.add_argument(
+        "--reward-preset",
+        default="default",
+        choices=sorted(REWARD_PRESETS),
+        help="именованная конфигурация награды CP8 (по умолчанию default)",
+    )
+    parser.add_argument(
+        "--ent-coef",
+        type=float,
+        default=0.0,
+        help="коэффициент энтропийного бонуса PPO (CP8-E)",
+    )
     return parser
 
 
@@ -268,6 +315,8 @@ def main(argv: list[str] | None = None) -> int:
         net_arch=tuple(args.net_arch),
         device=args.device,
         verbose=args.verbose,
+        reward_preset=args.reward_preset,
+        ent_coef=args.ent_coef,
     )
     print(f"Обучение завершено: {summary['run_name']}")
     print(

@@ -178,11 +178,14 @@ def test_evaluate_model_and_scripted_both_sides_and_reproducible(trained):
         "mean_own_casualties", "mean_enemy_casualties", "mean_own_ammo_spent",
         "mean_enemy_ammo_spent", "mean_rejected_actions", "mean_path_not_found",
         "early_break_counts", "contact_rate", "episodes",
+        "action_counts", "action_share", "fire_share", "move_share",
+        "withdraw_share", "repeat_action_rate", "objective_reach_rate",
+        "enemy_casualties_per_100_ammo", "truncation_rate",
     }
     for row in rows:
         assert required <= set(row)
         assert row["episodes"] == 2
-        assert row["wins"] + row["draws"] + row["losses"] == 2
+        assert row["wins"] + row["draws"] + row["losses"] + row["truncated"] == 2
         assert row["win_rate"] == pytest.approx(row["wins"] / 2)
         assert row["mean_ticks"] <= 30.0
     json.dumps(rows)

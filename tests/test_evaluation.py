@@ -73,8 +73,9 @@ def test_evaluate_episode_hold_idle_truncated(config):
     assert metrics.ticks == 12
     assert metrics.terminated is False
     assert metrics.truncated is True
-    assert metrics.outcome is Outcome.DRAW
-    assert metrics.result == "draw"
+    assert metrics.outcome is Outcome.DRAW  # compare_forces, но не результат W/D/L
+    assert metrics.result == "truncated"
+    assert metrics.termination_reason == "time_limit"
     assert metrics.total_reward == 0.0
     assert metrics.reward_casualties == 0.0
     assert metrics.reward_hold_progress == 0.0
@@ -173,7 +174,7 @@ def test_evaluate_episode_random_policy_respects_mask(config):
     assert checked["actions"] == metrics.steps
     assert metrics.steps >= 1
     assert 1 <= metrics.ticks <= 30
-    assert metrics.result in {"win", "draw", "loss"}
+    assert metrics.result in {"win", "draw", "loss", "truncated"}
 
 
 # --- evaluate_policy / EvaluationReport --------------------------------------
@@ -197,18 +198,21 @@ def test_evaluate_policy_is_deterministic_and_aggregates(config):
     assert isinstance(first, EvaluationReport)
     assert first.to_dict() == second.to_dict()
     assert first.count == 3
-    assert first.wins == 0 and first.losses == 0
-    assert first.draws == 3
+    assert first.wins == 0 and first.losses == 0 and first.draws == 0
     assert first.win_rate == 0.0
-    assert first.draw_rate == 1.0
+    assert first.draw_rate == 0.0
     assert first.loss_rate == 0.0
+    assert first.truncation_rate == 1.0
+    assert first.terminated_count == 0
     assert first.truncated_count == 3
     assert first.mean_reward == 0.0
     assert first.mean_reward_per_step == 0.0
     assert first.mean_reward_per_tick == 0.0
     assert first.mean_reward_breakdown == {
         "casualties": 0.0,
+        "ammo": 0.0,
         "hold_progress": 0.0,
+        "objective_progress": 0.0,
         "time": 0.0,
         "terminal": 0.0,
     }
@@ -234,7 +238,8 @@ def test_evaluate_policy_is_deterministic_and_aggregates(config):
     data = first.to_dict()
     assert len(data["episode_metrics"]) == 3
     assert data["episode_metrics"][0]["outcome"] == "DRAW"
-    assert data["episode_metrics"][0]["result"] == "draw"
+    assert data["episode_metrics"][0]["result"] == "truncated"
+    assert data["episode_metrics"][0]["termination_reason"] == "time_limit"
     assert data["episode_metrics"][0]["policy_name"] == "hold"
     json.dumps(data)
     assert "episode_metrics" not in first.to_dict(include_episodes=False)
@@ -404,7 +409,8 @@ def test_evaluate_cli_hold_and_json(tmp_path):
     assert item["scenario_id"] == "symmetric"
     assert item["policy_name"] == "hold"
     assert item["episodes"] == 2
-    assert item["draws"] == 2
+    assert item["draws"] == 0
     assert item["truncated"] == 2
+    assert item["truncation_rate"] == 1.0
     assert len(item["episode_metrics"]) == 2
     assert item["early_break_counts"] == {"truncated": 2}

@@ -317,3 +317,46 @@ SB3 2.9.2, sb3-contrib 2.9.2), `environment/training_env.py`
 `environment/gym_env.py` (`step_action`, `_run_frame`),
 `environment/evaluation.py` (`evaluate_source_policy`), `simulation/map.py`,
 `simulation/pathfinding.py`, документация и README.
+
+## Сравнение после CP8
+
+Дата: 2026-12-29. CP8 исследовал reward design и семантику завершения
+эпизода; диагностика — `docs/phase2_cp8_diagnostics.md`, итоги, таблицы
+экспериментов и аудит — `docs/phase2_cp8_report.md`.
+
+| Показатель | После CP7 | После CP8 |
+|---|---|---|
+| Тесты (всего) | 366 (359 быстрых + 7 медленных) | **421 (414 быстрых + 7 медленных)** |
+| `compileall` | OK | OK |
+| Баланс A (син/крас/ничья) | 19/26/5 (31.1) | 19/26/5 (31.1) |
+| Баланс B | 27/22/1 (23.4) | 27/22/1 (23.4) |
+| Баланс C | 25/24/1 (28.6) | 25/24/1 (28.6) |
+| Расхождения при перестановке сторон | 0 | 0 |
+| `truncated` в награде | `terminal` ±1 по `_compare_forces` + bootstrap SB3 | `terminal` = 0 (только промежуточные компоненты), bootstrap SB3 |
+| W/D/L в метриках | `truncated` входил в W/D/L по compare-forces | W/D/L/T: `T` отдельно, `W+D+L+T = episodes` |
+| CP7 smoke (переоценка) | 15 «побед» (все truncated), средняя награда −0.654 (со старым +1) | `0/0/45/15`, средняя награда −0.904 (CP8-A) |
+| CP7 main (переоценка) | 0 «побед», `0/0/56/4`, награда −1.113 | то же `0/0/56/4` (4 T), награда −1.113 |
+| Награда | `casualty_weight=0.05`, терминал ±1, hold/time 0 | + раздельные веса потерь, `ammo_cost`, `hold_progress_weight`, `objective_progress_weight`, `time_penalty`; пресеты `cp8_a`…`cp8_d` |
+| Пространство действий / боевая механика / observation v2 / карты | без изменений | **без изменений** |
+| CP8 50k (A/B/C/D/E1–E4) | — | 0 побед, 0 огня, 0 потерь противнику, 0 БК во всех 8 запусках (W/D/L/T `0/0/45/15`, у E4 `0/0/50/10`); scripted 27 W/4 D/27 L/2 T |
+| CP8-C 200k (seed 42) | — | 200 192 шага, 11 508 эпизодов, 959.6 с, 208.4 шаг/с; W/D/L/T `0/0/30/30`, 0 огня/урона; `MOVE_TO` 100 %, повтор 100 % |
+| CP8-E2 200k (`ent_coef=0.03`) | — | 200 192 шага, 15 774 эпизода, 1211.7 с, 165.1 шаг/с; W/D/L/T `0/0/35/25`, 0 огня/урона; `H_end` 6.03 |
+| Scripted baseline (60 эп.) | 27 W/4 D/27 L/2 T, `FIRE_AT` 28.3 % | те же 27/4/27/2, `FIRE_AT` 28.3 % (494 шага), 3.1 потерь противнику, 124 БК/эп |
+
+Новые файлы CP8: `environment/termination.py`, `tests/test_cp8_rewards.py`,
+`docs/phase2_cp8_diagnostics.md`, `docs/phase2_cp8_report.md`. Изменены:
+`environment/rewards.py`, `environment/gym_env.py`,
+`environment/evaluation.py`, `environment/action_space.py`
+(`action_kind_from_index`), `train.py`, `evaluate_ppo.py`, тесты старой
+семантики truncated/breakdown, документация и README. Артефакты обучения CP8
+(`models/cp8/`, `logs/cp8/`) не коммитятся; CP7-артефакты не перезаписывались.
+
+Вывод CP8: исправление truncated и новые компоненты награды повысили
+корректность и наблюдаемость, но **не дали роста тактической эффективности
+PPO** (0 побед/0 огня/0 урона во всех 10 запусках; 0/60 против 27/60 у
+scripted). Подтверждённые механизмы (truncated-эксплойт CP7; коллапс в одно
+действие при `ent_coef=0` в A–D 50k и C 200k, в E4/E2 200k — 3/7 действий,
+тоже без огня/побед; нейтральный таймаут как локальный оптимум) и гипотеза
+исследовательского барьера `FIRE_AT` в `Discrete(5008)` — в отчёте CP8;
+следующий шаг — отдельный этап по представлению политики/действий и
+исследованию, а не только reward design.

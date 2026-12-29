@@ -177,7 +177,7 @@ def test_evaluate_source_policy_scripted_both_sides(config):
     second = evaluate_source_policy(env, ScriptedActionSource(), seeds=[1, 2], policy_name="scripted")
     assert first.to_dict() == second.to_dict()
     assert first.count == 2
-    assert first.wins + first.draws + first.losses == 2
+    assert first.wins + first.draws + first.losses + first.truncated_count == 2
     assert first.mean_ticks <= 40.0
     assert first.early_break_counts
 

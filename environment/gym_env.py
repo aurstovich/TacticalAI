@@ -215,17 +215,44 @@ class TacticalEnv(gym.Env):
         }
         return observation, info
 
+    def _ensure_not_done(self) -> None:
+        if self._done or self.world.outcome is not Outcome.ONGOING:
+            raise RuntimeError("эпизод завершён, вызовите reset()")
+
     def step(
         self, action: int
     ) -> tuple[np.ndarray, float, bool, bool, dict]:
         """Выполнить один цикл решения: декодировать индекс и прокрутить кадр."""
-        if self._done or self.world.outcome is not Outcome.ONGOING:
-            raise RuntimeError("эпизод завершён, вызовите reset()")
-
-        decision_tick = int(self.world.tick)
+        self._ensure_not_done()
         decision_view = self.world.view_for(self.squad_id)
         decision_slots = self._sync_contact_slots(decision_view)
         decoded = decode_index(action, decision_view, contact_slots=decision_slots)
+        return self._run_frame(decoded)
+
+    def step_action(
+        self, action: Action
+    ) -> tuple[np.ndarray, float, bool, bool, dict]:
+        """Выполнить кадр для явного Action (путь ScriptedActionSource, CP7).
+
+        Отличается от step(index) только способом задания действия: индекс
+        декодируется через таблицу слотов, а Action (включая изготовку в
+        MOVE_TO) исполняется как есть. Награда, early break, противники и
+        наблюдение — тот же кадровый цикл.
+        """
+        self._ensure_not_done()
+        if not isinstance(action, Action):
+            raise TypeError(
+                f"step_action ожидает Action, получено {type(action).__name__}"
+            )
+        # Как и в step(): синхронизируем таблицу слотов на снимке решения.
+        self._sync_contact_slots(self.world.view_for(self.squad_id))
+        return self._run_frame(action)
+
+    def _run_frame(
+        self, decoded: Action
+    ) -> tuple[np.ndarray, float, bool, bool, dict]:
+        decision_tick = int(self.world.tick)
+        decision_view = self.world.view_for(self.squad_id)
 
         # Известные контакты на момент данного решения (источник — SquadView).
         self._known_contacts = {

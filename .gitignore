@@ -13,6 +13,10 @@ dist/
 .venv/
 venv/
 
+# RL training artifacts (CP7)
+models/
+logs/
+
 # IDE / OS
 .vscode/
 .idea/

@@ -1,0 +1,8 @@
+# RL-зависимости CP7 (CPU-only). Установка отдельно от основного окружения:
+#   .\.venv\Scripts\python.exe -m pip install -r requirements-rl.txt
+# Совместимость проверена на Python 3.13.1, Gymnasium 1.4.0, NumPy 2.5.5.
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements.txt
+torch==2.16.0+cpu
+stable-baselines3==2.9.2
+sb3-contrib==2.9.2

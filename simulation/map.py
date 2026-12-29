@@ -16,6 +16,17 @@ from simulation.terrain import (
     properties,
 )
 
+_NEIGHBOR_STEPS = (
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (1, 1),
+    (1, -1),
+    (-1, 1),
+    (-1, -1),
+)
+
 ASCII_BY_TERRAIN = {
     TerrainType.OPEN: ".",
     TerrainType.FOREST: "F",
@@ -41,6 +52,7 @@ class GameMap:
         self.grid = array
         self.size = int(array.shape[0])
         self._passable_cache: np.ndarray | None = None
+        self._move_cost_cache: np.ndarray | None = None
 
     # --- размеры и границы -------------------------------------------------
 
@@ -64,7 +76,8 @@ class GameMap:
     def is_passable(self, pos) -> bool:
         if not self.in_bounds(pos):
             return False
-        return self.properties_at(pos).passable
+        x, y = self.cell_of(pos)
+        return bool(self.passable_mask()[y, x])
 
     def move_cost(self, pos) -> float:
         return self.properties_at(pos).move_cost
@@ -88,8 +101,18 @@ class GameMap:
             self._passable_cache = mask
         return self._passable_cache
 
+    def move_cost_mask(self) -> np.ndarray:
+        """Массив стоимости шага по клеткам (кэшируется; CP7)."""
+        if self._move_cost_cache is None:
+            costs = np.zeros(self.grid.shape, dtype=np.float64)
+            for terrain, props in TERRAIN_REGISTRY.items():
+                costs[self.grid == int(terrain)] = props.move_cost
+            self._move_cost_cache = costs
+        return self._move_cost_cache
+
     def invalidate_cache(self) -> None:
         self._passable_cache = None
+        self._move_cost_cache = None
 
     # --- изменение карты ---------------------------------------------------
 
@@ -113,10 +136,15 @@ class GameMap:
         """Множество проходимых клеток, достижимых из start.
 
         Используются 8 направлений — та же связность, что и у движения.
+        Для скорости обход идёт по кэшу passable_mask() (CP7): результат
+        побитово совпадает с проверкой is_passable для каждой клетки.
         """
         start_cell = self.cell_of(start)
-        if not self.is_passable(start_cell):
+        mask = self.passable_mask()
+        sx, sy = start_cell
+        if not bool(mask[sy, sx]):
             return set()
+        size = self.size
         seen = {start_cell}
         queue = deque([start_cell])
         while queue:
@@ -131,23 +159,58 @@ class GameMap:
                 (x - 1, y + 1),
                 (x - 1, y - 1),
             ):
-                if (nx, ny) in seen:
+                if not (0 <= nx < size and 0 <= ny < size):
                     continue
-                if not self.in_bounds_cell((nx, ny)):
-                    continue
-                if not self.is_passable((nx, ny)):
+                if (nx, ny) in seen or not bool(mask[ny, nx]):
                     continue
                 # Диагональ не должна проходить сквозь угол непроходимой клетки.
                 if nx != x and ny != y:
-                    if not self.is_passable((nx, y)) or not self.is_passable((x, ny)):
+                    if not bool(mask[y, nx]) or not bool(mask[ny, x]):
                         continue
                 seen.add((nx, ny))
                 queue.append((nx, ny))
         return seen
 
     def is_connected(self, a, b) -> bool:
+        """Есть ли путь a→b (8 направлений, диагональ без среза угла).
+
+        CP7: ранний выход при достижении цели и обход по кэшу passable_mask();
+        результат совпадает с проверкой `cell_of(b) in reachable_cells(a)`.
+        """
+        start = self.cell_of(a)
         target = self.cell_of(b)
-        return target in self.reachable_cells(a)
+        size = self.size
+        mask = self.passable_mask()
+        sx, sy = start
+        if not bool(mask[sy, sx]):
+            return False
+        goal_id = target[1] * size + target[0]
+        start_id = sy * size + sx
+        if start_id == goal_id:
+            return True
+        visited = bytearray(size * size)
+        visited[start_id] = 1
+        queue = deque([start_id])
+        while queue:
+            cell_id = queue.popleft()
+            x = cell_id % size
+            y = cell_id // size
+            for dx, dy in _NEIGHBOR_STEPS:
+                nx = x + dx
+                ny = y + dy
+                if not (0 <= nx < size and 0 <= ny < size):
+                    continue
+                nid = ny * size + nx
+                if visited[nid] or not mask[ny, nx]:
+                    continue
+                if dx != 0 and dy != 0:
+                    if not mask[y, nx] or not mask[ny, x]:
+                        continue
+                if nid == goal_id:
+                    return True
+                visited[nid] = 1
+                queue.append(nid)
+        return False
 
     def ensure_connected(self, a, b, terrain: TerrainType = TerrainType.OPEN) -> bool:
         """Гарантировать путь a→b, при необходимости прорубив коридор.

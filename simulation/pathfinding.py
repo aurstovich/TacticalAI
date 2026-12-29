@@ -48,9 +48,12 @@ def heuristic(a: tuple[int, int], b: tuple[int, int], scale: float | None = None
 def nearest_passable(game_map: GameMap, pos, max_radius: int | None = None) -> tuple[int, int] | None:
     """Ближайшая проходимая клетка к pos (поиск по расширяющемуся кольцу)."""
     start = game_map.cell_of(pos)
-    if game_map.is_passable(start):
+    mask = game_map.passable_mask()
+    size = game_map.size
+    sx, sy = start
+    if bool(mask[sy, sx]):
         return start
-    limit = max_radius if max_radius is not None else game_map.size
+    limit = max_radius if max_radius is not None else size
     for radius in range(1, limit + 1):
         best: tuple[int, int] | None = None
         best_distance = None
@@ -58,15 +61,15 @@ def nearest_passable(game_map: GameMap, pos, max_radius: int | None = None) -> t
             for dx in range(-radius, radius + 1):
                 if max(abs(dx), abs(dy)) != radius:
                     continue
-                cell = (start[0] + dx, start[1] + dy)
-                if not game_map.in_bounds_cell(cell):
+                nx, ny = sx + dx, sy + dy
+                if not (0 <= nx < size and 0 <= ny < size):
                     continue
-                if not game_map.is_passable(cell):
+                if not bool(mask[ny, nx]):
                     continue
                 distance = dx * dx + dy * dy
                 if best_distance is None or distance < best_distance:
                     best_distance = distance
-                    best = cell
+                    best = (nx, ny)
         if best is not None:
             return best
     return None
@@ -81,16 +84,24 @@ def find_path(
     """Маршрут из start в goal как список клеток (включая обе), либо None.
 
     None означает, что пути нет. Вызывающий код обязан это обработать.
+
+    CP7: горячий путь оптимизирован без изменения результата — проходимость и
+    стоимость шага читаются из кэшей карты (`passable_mask`, `move_cost_mask`),
+    узлы хранятся целочисленными id, эвристика вычисляется на месте.
+    Очередь `(f, h, x, y)` и порядок соседей сохранены, поэтому маршрут
+    побитово совпадает с прежней реализацией.
     """
     start_cell = game_map.cell_of(start)
     goal_cell = game_map.cell_of(goal)
+    size = game_map.size
+    passable = game_map.passable_mask()
 
-    if not game_map.is_passable(start_cell):
+    if not bool(passable[start_cell[1], start_cell[0]]):
         fallback = nearest_passable(game_map, start_cell)
         if fallback is None:
             return None
         start_cell = fallback
-    if not game_map.is_passable(goal_cell):
+    if not bool(passable[goal_cell[1], goal_cell[0]]):
         if not allow_nearest:
             return None
         fallback = nearest_passable(game_map, goal_cell)
@@ -101,59 +112,84 @@ def find_path(
     if start_cell == goal_cell:
         return [start_cell]
 
+    move_cost = game_map.move_cost_mask()
     scale = min_passable_move_cost()
+    sqrt2_minus_1 = SQRT2 - 1.0
+    gx, gy = goal_cell
+    sx, sy = start_cell
+    start_id = sy * size + sx
+    goal_id = gy * size + gx
+
+    adx = sx - gx
+    if adx < 0:
+        adx = -adx
+    ady = sy - gy
+    if ady < 0:
+        ady = -ady
+    if adx >= ady:
+        start_h = scale * (adx + sqrt2_minus_1 * ady)
+    else:
+        start_h = scale * (ady + sqrt2_minus_1 * adx)
     # Очередь: (f, h, x, y) — детерминированный порядок при равных f.
     open_heap: list[tuple[float, float, int, int]] = [
-        (heuristic(start_cell, goal_cell, scale), 0.0, start_cell[0], start_cell[1])
+        (start_h, start_h, sx, sy)
     ]
-    came_from: dict[tuple[int, int], tuple[int, int]] = {}
-    cost_so_far: dict[tuple[int, int], float] = {start_cell: 0.0}
-    closed: set[tuple[int, int]] = set()
+    total = size * size
+    infinity = float("inf")
+    cost_so_far: list[float] = [infinity] * total
+    came_from: list[int] = [-1] * total
+    closed = bytearray(total)
+    cost_so_far[start_id] = 0.0
 
     while open_heap:
         _, _, cx, cy = heapq.heappop(open_heap)
-        current = (cx, cy)
-        if current in closed:
+        current_id = cy * size + cx
+        if closed[current_id]:
             continue
-        closed.add(current)
-        if current == goal_cell:
+        closed[current_id] = 1
+        if current_id == goal_id:
             break
-        current_cost = cost_so_far[current]
+        current_cost = cost_so_far[current_id]
 
         for dx, dy, length in NEIGHBOURS:
-            nx, ny = cx + dx, cy + dy
-            neighbour = (nx, ny)
-            if not game_map.in_bounds_cell(neighbour):
+            nx = cx + dx
+            ny = cy + dy
+            if not (0 <= nx < size and 0 <= ny < size):
                 continue
-            if neighbour in closed:
+            neighbour_id = ny * size + nx
+            if closed[neighbour_id]:
                 continue
-            props = properties(game_map.grid[ny, nx])
-            if not props.passable:
+            if not passable[ny, nx]:
                 continue
             # Диагональ нельзя проводить «сквозь» угол непроходимой клетки.
             if dx != 0 and dy != 0:
-                if not game_map.is_passable((cx + dx, cy)) or not game_map.is_passable((cx, cy + dy)):
+                if not passable[cy, nx] or not passable[ny, cx]:
                     continue
-            step_cost = props.move_cost * length
-            new_cost = current_cost + step_cost
-            if neighbour in cost_so_far and new_cost >= cost_so_far[neighbour] - 1e-12:
+            new_cost = current_cost + move_cost[ny, nx] * length
+            if new_cost >= cost_so_far[neighbour_id] - 1e-12:
                 continue
-            cost_so_far[neighbour] = new_cost
-            came_from[neighbour] = current
-            estimate = heuristic(neighbour, goal_cell, scale)
-            heapq.heappush(
-                open_heap,
-                (new_cost + estimate, estimate, neighbour[0], neighbour[1]),
-            )
+            cost_so_far[neighbour_id] = new_cost
+            came_from[neighbour_id] = current_id
+            hadx = nx - gx
+            if hadx < 0:
+                hadx = -hadx
+            hady = ny - gy
+            if hady < 0:
+                hady = -hady
+            if hadx >= hady:
+                h = scale * (hadx + sqrt2_minus_1 * hady)
+            else:
+                h = scale * (hady + sqrt2_minus_1 * hadx)
+            heapq.heappush(open_heap, (new_cost + h, h, nx, ny))
 
-    if goal_cell not in cost_so_far:
+    if cost_so_far[goal_id] == infinity:
         return None
 
-    path: list[tuple[int, int]] = [goal_cell]
-    while path[-1] != start_cell:
-        path.append(came_from[path[-1]])
-    path.reverse()
-    return path
+    path_ids: list[int] = [goal_id]
+    while path_ids[-1] != start_id:
+        path_ids.append(came_from[path_ids[-1]])
+    path_ids.reverse()
+    return [(cell_id % size, cell_id // size) for cell_id in path_ids]
 
 
 def path_cost(game_map: GameMap, path: list[tuple[int, int]]) -> float:

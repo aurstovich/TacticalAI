@@ -5,15 +5,15 @@
 2026-12-29 (после выполнения CP2); 2026-12-29 (CP3 введён как этап
 «система наград, метрики и оценочный харнесс для TacticalEnv» — без
 SB3/PyTorch); 2026-12-29 (после выполнения CP5); 2026-12-29 (после
-выполнения CP6).
+выполнения CP6); 2026-12-29 (после выполнения CP7).
 
 Документ фиксирует **что решено**, **что решено предварительно**, **что
-отложено** и **какие ограничения действуют** при реализации CP2–CP6.
+отложено** и **какие ограничения действуют** при реализации CP2–CP7.
 Исходная редакция от 2026-12-10 сохранена как история решений; фактические
 статусы, коэффициенты и результаты проверок — в разделе 5 и в отчётах
 `docs/phase2_cp4_report.md` (CP4), `docs/phase2_cp2_report.md` (CP2),
-`docs/phase2_cp3_report.md` (CP3), `docs/phase2_cp5_report.md` (CP5) и
-`docs/phase2_cp6_report.md` (CP6).
+`docs/phase2_cp3_report.md` (CP3), `docs/phase2_cp5_report.md` (CP5),
+`docs/phase2_cp6_report.md` (CP6) и `docs/phase2_cp7_report.md` (CP7).
 
 Источники (детали не дублируются):
 
@@ -30,6 +30,7 @@ SB3/PyTorch); 2026-12-29 (после выполнения CP5); 2026-12-29 (по
 | `docs/phase2_cp3_report.md` | итоговый отчёт CP3: RewardConfig/RewardModel, метрики, оценочный харнесс, CLI evaluate.py |
 | `docs/phase2_cp5_report.md` | итоговый отчёт CP5: пересоздание карты в World.reset, тесты, метрики C |
 | `docs/phase2_cp6_report.md` | итоговый отчёт CP6: Observation v2 (352), ContactSlotTable, тесты, аудит |
+| `docs/phase2_cp7_report.md` | итоговый отчёт CP7: MaskablePPO, seed-поток, train.py/evaluate_ppo.py, smoke/main, анализ |
 
 ---
 
@@ -191,11 +192,11 @@ CP2, 150 прогонов, 0 расхождений).
 | Стабильные id целей при нескольких контактах | CP6 | **выполнено** (CP6): `ContactSlotTable` (слоты 0..3 на эпизод, FIFO-очередь ожидания, освобождение при `age > contact_memory`); см. `docs/phase2_cp6_report.md` |
 | Расширение наблюдения (локальная карта, дедлайн) | CP6 | **выполнено** (CP6): Observation v2 = 57 + окно 7×7×6 + дедлайн = 352; v1 (57) сохранён в `observe(view)` |
 | Пересоздание процедурной карты в `World.reset` | CP5 | **выполнено** (CP5): `World.set_map_factory`, `_build_map`, `reset` пересоздаёт карту; см. `docs/phase2_cp5_report.md` |
-| Оптимизация `find_path` (кэш маршрутов) | CP7 | не смешивать с дизайном действий |
+| Оптимизация `find_path` (кэш маршрутов) | CP7 | **выполнено** (CP7): оптимизация горячего пути `find_path`/`is_connected`/`reachable_cells` через кэши `passable_mask`/`move_cost_mask` без изменения маршрутов (сверка 2000 случаев — 0 расхождений); см. `docs/phase2_cp7_report.md` |
 | Удаление/депрекация старого кодировщика | после CP4 | нужна обратная совместимость |
-| Multi-agent / self-play | CP7+ | сначала один обучаемый агент |
-| Подбор весов награды под обучение | CP7 | **база готова (CP3)**: `RewardConfig`/`RewardModel`, метрики и харнесс |
-| Установка PPO/SB3 и обучение | CP7+ | gymnasium установлен в CP2, CP3, CP5 и CP6 завершены; PPO/SB3/PyTorch ещё нет, следующий этап — CP7 |
+| Multi-agent / self-play | после CP7 | **остаётся на потом**: первый один обучаемый агент реализован в CP7, но на текущей награде политика вырождается; self-play — после получения боеспособной политики |
+| Подбор весов награды под обучение | после CP7 | **первый прогон выполнен (CP7)**: на награде CP3 по умолчанию политика не открывает огонь (`FIRE_AT` 0 %, 0 побед у main 200k на A/B/C для обеих сторон); `RewardConfig`/`RewardModel`, метрики и харнесс готовы (CP3), подбор награды/исследования — следующий шаг по выводам `docs/phase2_cp7_report.md` |
+| Установка PPO/SB3 и обучение | CP7 | **выполнено** (CP7): `torch==2.16.0+cpu`, `stable-baselines3==2.9.2`, `sb3-contrib==2.9.2` в `requirements-rl.txt`, `train.py`, `evaluate_ppo.py`, smoke 50k и основной эксперимент; см. `docs/phase2_cp7_report.md` |
 
 ---
 
@@ -205,7 +206,8 @@ CP2, 150 прогонов, 0 расхождений).
 
 - `simulation/` не импортирует `ai/`, `environment/`, `visualization/`.
 - Кодек не импортирует `ai`, `gymnasium`, `stable_baselines3`.
-- `gymnasium` допускается только в `environment/gym_env.py` (CP2); это
+- `gymnasium` допускается только в `environment/gym_env.py` (CP2) и
+  `environment/training_env.py` (CP7: `SeedStreamWrapper(gym.Wrapper)`); это
   проверено AST-тестами.
 - `requirements.txt`: в CP4 не расширялся; в CP2 добавлен `gymnasium==1.4.0`
   (SB3/PyTorch не устанавливались).
@@ -444,3 +446,25 @@ C 25/24/1, 0 расхождений). Подробности — `docs/phase2_cp
 Итоги CP6: 350 быстрых + 7 медленных тестов; `compileall` OK; Gymnasium
 `check_env` OK для v1 и v2; зеркальный баланс не изменился; подробности —
 `docs/phase2_cp6_report.md`.
+
+---
+
+## 10. CP7 — MaskablePPO, seed-поток обучения и оценка (выполнено 2026-12-29)
+
+Основание: решения пользователя от 2026-12-29 (пункты 11–18 и проверки).
+
+| ID | Решение | Статус |
+|---|---|---|
+| C7-01 | RL-зависимости CPU-only в `requirements-rl.txt`: `torch==2.16.0+cpu`, `stable-baselines3==2.9.2`, `sb3-contrib==2.9.2`, `-r requirements.txt`, `--extra-index-url` CPU-колёс; совместимость с Python 3.13.1 / Gymnasium 1.4.0 / NumPy 2.5.5 проверена | реализовано |
+| C7-02 | `requirements.txt` не перегружается RL-зависимостями; `models/` и `logs/` добавлены в `.gitignore` | реализовано |
+| C7-03 | `train.py` с `MaskablePPO` (`MlpPolicy`, `net_arch` pi/vf `[128,128]`, `n_steps=512`, `batch_size=256`, `n_epochs=4`, `lr=3e-4`, `gamma=0.99`, `gae_lambda=0.95`, CPU); `CheckpointCallback` → `models/<run>/checkpoints/`, `final_model.zip` → `models/<run>/`, `Monitor` + `metrics.json` + `training_summary.json` + `seed_history.json` → `logs/<run>/` | реализовано |
+| C7-04 | Seed-поток обучения: `environment/training_env.py::SeedStreamWrapper`; каждый `reset()` в тренировочном режиме (включая авто-сбросы SB3 и первый `reset(seed=...)` от SB3) берёт следующий seed из `default_rng(seed_обучения)` в `[1_000_000, 2**31−1]`; семантика CP5 (`TacticalEnv.reset(None)`/`World.reset(None)` хранит seed и карту) не изменена; `honor_explicit_seed=True` — только для ручных экспериментов | реализовано |
+| C7-05 | Smoke 50 000 шагов на C (seed 42) и основной эксперимент 200 000 шагов (в диапазоне 200k–500k) на C (seed 42) с разными картами по seed; результаты — в `docs/phase2_cp7_report.md` | выполнено |
+| C7-06 | `evaluate_ppo.py` + `environment/evaluation.py::evaluate_source_policy/evaluate_source_episode`: оценка `maskable_ppo` и `scripted` на A/B/C, seed 1..N (< 1 000 000, не пересекаются с seed обучения), для `blue-1` и `red-1`; метрики W/D/L, win rate, награда, тики, свои/чужие потери, расход БК, `rejected_actions`, `path_not_found`, early break, contact rate; детерминированный `predict(deterministic=True)` | реализовано |
+| C7-07 | `TacticalEnv.step_action(action)` — исполнение явного `Action` (включая inline-изготовку `MOVE_TO`) в том же кадровом цикле/награде/early break; используется для `ScriptedActionSource` | реализовано |
+| C7-08 | Пространство действий `Discrete(5008)` и боевая механика не изменялись; первый результат MaskablePPO получен на текущем пространстве | соблюдено |
+| C7-09 | Поведенческий анализ после smoke и основного эксперимента (доли типов действий, изготовки, early break, контакты, потери/БК, сравнение с скриптом) — в отчёте CP7 | выполнено |
+| C7-10 | Оптимизация горячего пути `simulation/pathfinding.py` и `simulation/map.py` (кэши `passable_mask`/`move_cost_mask`, int-id A*, ранний выход `is_connected`) без изменения результатов: сверка со старой реализацией 2000 случаев — 0 расхождений; ускорение обучения ~2× | реализовано |
+| C7-11 | Тесты CP7: `tests/test_training_env.py`, `tests/test_rl_training.py` (seed-поток, CP5-совместимость, `step_action`, `evaluate_source_policy`, артефакты, save/load модели, воспроизводимость обучения/оценки, CLI, требования); все старые тесты сохранены; независимый аудит `tester` | выполнено |
+
+Итоги CP7 и точные числа — в `docs/phase2_cp7_report.md`.

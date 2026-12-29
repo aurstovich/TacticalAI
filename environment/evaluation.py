@@ -152,14 +152,14 @@ class EpisodeMetrics:
         }
 
 
-def evaluate_episode(
+def _evaluate_with_stepper(
     env,
-    policy: PolicyFn,
+    step_once,
     *,
-    seed: int | None = None,
-    policy_name: str = "policy",
+    seed: int | None,
+    policy_name: str,
 ) -> EpisodeMetrics:
-    """Прогнать один эпизод TacticalEnv до terminated/truncated и собрать метрики."""
+    """Общий цикл сбора метрик; step_once(observation) делает один шаг env."""
     observation, _ = env.reset(seed=seed)
     world = env.world
     own_side = world.squads[env.squad_id].side
@@ -187,9 +187,7 @@ def evaluate_episode(
     truncated = False
 
     while True:
-        mask = env.action_masks()
-        action = int(policy(observation, mask))
-        observation, reward, terminated, truncated, info = env.step(action)
+        observation, reward, terminated, truncated, info = step_once(observation)
         steps += 1
         ticks += int(info["ticks"])
         total_reward += float(reward)
@@ -235,6 +233,49 @@ def evaluate_episode(
         early_breaks=dict(sorted(early_breaks.items())),
         rejected_actions=rejected_actions,
         path_not_found=path_not_found,
+    )
+
+
+def evaluate_episode(
+    env,
+    policy: PolicyFn,
+    *,
+    seed: int | None = None,
+    policy_name: str = "policy",
+) -> EpisodeMetrics:
+    """Прогнать один эпизод TacticalEnv до terminated/truncated и собрать метрики."""
+
+    def step_once(observation):
+        mask = env.action_masks()
+        action = int(policy(observation, mask))
+        return env.step(action)
+
+    return _evaluate_with_stepper(
+        env, step_once, seed=seed, policy_name=policy_name
+    )
+
+
+def evaluate_source_episode(
+    env,
+    source,
+    *,
+    seed: int | None = None,
+    policy_name: str = "scripted",
+) -> EpisodeMetrics:
+    """Эпизод с ActionSource (например, ScriptedActionSource) через step_action.
+
+    Нужен для честного сравнения скрипта и модели в одном кадровом цикле
+    TacticalEnv: Action источника (включая изготовку в MOVE_TO) исполняется
+    как есть, без потери изготовки при кодировании в индекс (CP7).
+    """
+    source.reset(seed=seed)
+
+    def step_once(observation):
+        view = env.world.view_for(env.squad_id)
+        return env.step_action(source.select(view))
+
+    return _evaluate_with_stepper(
+        env, step_once, seed=seed, policy_name=policy_name
     )
 
 
@@ -452,6 +493,28 @@ def evaluate_policy(
         raise ValueError("seeds не должен быть пустым")
     episodes = tuple(
         evaluate_episode(env, policy, seed=int(seed), policy_name=policy_name)
+        for seed in seed_list
+    )
+    return EvaluationReport(
+        scenario_id=str(getattr(env, "scenario_id", "")),
+        policy_name=policy_name,
+        episodes=episodes,
+    )
+
+
+def evaluate_source_policy(
+    env,
+    source,
+    *,
+    seeds: Iterable[int],
+    policy_name: str = "scripted",
+) -> EvaluationReport:
+    """Оценить ActionSource (скрипт) на серии seed через env.step_action."""
+    seed_list = list(seeds)
+    if not seed_list:
+        raise ValueError("seeds не должен быть пустым")
+    episodes = tuple(
+        evaluate_source_episode(env, source, seed=int(seed), policy_name=policy_name)
         for seed in seed_list
     )
     return EvaluationReport(

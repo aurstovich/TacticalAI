@@ -1,23 +1,26 @@
-# Tactical AI — Phase 1 + Phase 2 (CP2–CP6)
+# Tactical AI — Phase 1 + Phase 2 (CP2–CP7)
 
 Двумерная тактическая симуляция боя «отделение против отделения» на сетке 50×50.
-Проект — фундамент для последующего обучения с подкреплением (Gymnasium + PPO),
-поэтому главное требование к коду — **воспроизводимость, отсутствие утечки
-информации о противнике и чёткое разделение слоёв**. Обучения (PPO/SB3) пока
-нет; для среды установлен только `gymnasium`.
+Проект — фундамент для обучения с подкреплением (Gymnasium + PPO), поэтому
+главное требование к коду — **воспроизводимость, отсутствие утечки информации
+о противнике и чёткое разделение слоёв**. Обучение PPO (`MaskablePPO`, CPU-only
+PyTorch/SB3) реализовано в CP7 — см. раздел «Обучение PPO и оценка (CP7)» и
+`docs\phase2_cp7_report.md`.
 
-> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3 + CP5 + CP6: плоское
-> пространство действий `Discrete(5008)`, маска, механика изготовок,
+> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3 + CP5 + CP6 + CP7:
+> плоское пространство действий `Discrete(5008)`, маска, механика изготовок,
 > Gymnasium-среда `TacticalEnv` с frame-skip и early break, `ActionSource`,
 > награды (`RewardConfig`/`RewardModel`), метрики и харнесс с CLI
 > `evaluate.py`, пересоздание процедурной карты в `World.reset(seed)`,
-> Observation v2 (352 = 57 + окно 7×7×6 + дедлайн) и стабильная таблица слотов
-> контактов `ContactSlotTable`.
-> 350 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
+> Observation v2 (352 = 57 + окно 7×7×6 + дедлайн), `ContactSlotTable`,
+> обучение `MaskablePPO` (`train.py`, seed-поток `SeedStreamWrapper`) и оценка
+> `evaluate_ppo.py` против `ScriptedActionSource` для `blue-1` и `red-1`.
+> **366 тестов (359 быстрых + 7 медленных)**; зеркальный баланс 50 seed:
 > A 19/26/5 (тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 0 расхождений.
 > Отчёты: `docs\phase2_cp4_report.md`, `docs\phase2_cp2_report.md`,
 > `docs\phase2_cp3_report.md`, `docs\phase2_cp5_report.md`,
-> `docs\phase2_cp6_report.md`. Следующий этап — CP7 (PPO).
+> `docs\phase2_cp6_report.md`, `docs\phase2_cp7_report.md`.
+> Дальнейшие шаги — по выводам поведенческого анализа CP7 (см. отчёт).
 
 ---
 
@@ -56,13 +59,19 @@
 ## Требования
 
 - Python 3.13 (проверено на 3.13.1).
-- Зависимости: `numpy`, `pygame`, `pytest`, `gymnasium==1.4.0` (см. `requirements.txt`).
-  PPO/SB3/PyTorch пока не устанавливаются.
+- Базовые зависимости: `numpy`, `pygame`, `pytest`, `gymnasium==1.4.0`
+  (см. `requirements.txt`).
+- Для обучения RL (CP7) — отдельный файл `requirements-rl.txt`:
+  `torch==2.16.0+cpu`, `stable-baselines3==2.9.2`, `sb3-contrib==2.9.2`
+  (совместимость проверена с Python 3.13.1, Gymnasium 1.4.0, NumPy 2.5.5).
+  Основной `requirements.txt` ими не перегружается.
 
 ```powershell
 cd E:\dev\TacticalAI
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# для CP7 (обучение PPO):
+.\.venv\Scripts\python.exe -m pip install -r requirements-rl.txt
 ```
 
 ---
@@ -90,7 +99,19 @@ python -m venv .venv
 # Оценка политик на TacticalEnv (CP3): сводка метрик + JSON
 .\.venv\Scripts\python.exe evaluate.py --policy hold --seeds 10
 .\.venv\Scripts\python.exe evaluate.py --policy random --seeds 10 --json report.json
+
+# Обучение MaskablePPO (CP7): smoke 50k и основной прогон 200k–500k шагов
+.\.venv\Scripts\python.exe train.py --timesteps 50000 --scenario C --seed 42 --run-name smoke_50000
+.\.venv\Scripts\python.exe train.py --timesteps 200000 --scenario C --seed 42 --run-name main_200000
+
+# Оценка модели на A/B/C (seed 1..10) для blue-1 и red-1 + сравнение со ScriptedActionSource
+.\.venv\Scripts\python.exe evaluate_ppo.py --model models/main_200000/final_model.zip --json logs/eval_main_200000.json
 ```
+
+Артефакты обучения: `models/<run_name>/final_model.zip`,
+`models/<run_name>/checkpoints/*.zip`, `logs/<run_name>/` (`monitor.csv`,
+`metrics.json`, `training_summary.json`, `seed_history.json`). Каталоги `models/`
+и `logs/` в `.gitignore`.
 
 Кириллица в консоли Windows: если вывод выглядит «кракозябрами», задайте
 `$env:PYTHONIOENCODING="utf-8"` и запускайте с `-X utf8`.
@@ -152,6 +173,9 @@ E:\dev\TacticalAI
 ├── main.py                     CLI: GUI, headless, mirror, список сценариев
 ├── runner.py                   сборка сценария + прогон без графики
 ├── evaluate.py                 CLI оценки политик на TacticalEnv (CP3)
+├── train.py                    обучение MaskablePPO на TacticalEnv (CP7)
+├── evaluate_ppo.py             оценка PPO vs ScriptedActionSource, обе стороны (CP7)
+├── requirements-rl.txt         RL-зависимости: torch-cpu, SB3, sb3-contrib (CP7)
 ├── configs\default.json        все параметры баланса и механики
 ├── simulation\                 «физика» мира, не знает про ИИ и графику
 │   ├── terrain.py              типы местности и их свойства
@@ -172,6 +196,7 @@ E:\dev\TacticalAI
 │   ├── contact_slots.py        ContactSlotTable: стабильные слоты контактов 0..3 (CP6)
 │   ├── action_source.py        ActionSource: ScriptedActionSource, ModelActionSource (CP2)
 │   ├── gym_env.py              TacticalEnv: Gymnasium-среда, frame-skip, early break (CP2)
+│   ├── training_env.py         SeedStreamWrapper: воспроизводимый поток seed обучения (CP7)
 │   ├── rewards.py              RewardConfig, RewardModel, RewardBreakdown (CP3)
 │   ├── evaluation.py           метрики и оценочный харнесс TacticalEnv (CP3)
 │   └── observations.py         observe(view) → np.ndarray
@@ -182,8 +207,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-├── docs\                       аудиты, baseline, проектные документы, отчёты CP2–CP6
-└── tests\                      350 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline, проектные документы, отчёты CP2–CP7
+└── tests\                      366 тестов: 359 быстрых + 7 медленных
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -354,6 +379,62 @@ spec = observation_spec(2)         # version=2, shape=(352,), layout, local_wind
 
 ---
 
+## Обучение PPO и оценка (CP7)
+
+```powershell
+# RL-зависимости (CPU-only; отдельно от requirements.txt)
+.\.venv\Scripts\python.exe -m pip install -r requirements-rl.txt
+
+# smoke 50k и основной прогон (200k–500k) на сценарии C
+.\.venv\Scripts\python.exe train.py --timesteps 50000 --scenario C --seed 42 --run-name smoke_50000
+.\.venv\Scripts\python.exe train.py --timesteps 200000 --scenario C --seed 42 --run-name main_200000
+
+# оценка на A/B/C, seed 1..10, обе стороны, сравнение со ScriptedActionSource
+.\.venv\Scripts\python.exe evaluate_ppo.py --model models/main_200000/final_model.zip --json logs/eval_main_200000.json
+```
+
+- `train.py` обучает `MaskablePPO` (`sb3-contrib`, `MlpPolicy`, `net_arch`
+  pi/vf `[128,128]`, `n_steps=512`, `batch_size=256`, `n_epochs=4`,
+  `learning_rate=3e-4`, `gamma=0.99`, `gae_lambda=0.95`, CPU, 1 поток) на
+  `TacticalEnv` (`observation_version=2`, `frame_skip=5`, `Discrete(5008)`).
+  Артефакты: `models/<run_name>/final_model.zip`,
+  `models/<run_name>/checkpoints/checkpoint_*_steps.zip`,
+  `logs/<run_name>/{monitor.csv,metrics.json,training_summary.json,seed_history.json}`.
+- **Seed-поток обучения** (`environment/training_env.py`,
+  `SeedStreamWrapper`): каждый `reset()` в обучении (включая автоматические
+  сбросы SB3) берёт следующий seed из `np.random.default_rng(seed_обучения)` в
+  диапазоне `[1_000_000, 2**31−1]`, поэтому на сценарии C каждый эпизод
+  получает новую процедурную карту. Семантика CP5 не меняется:
+  `TacticalEnv.reset(None)` / `World.reset(None)` по-прежнему сохраняют текущий
+  seed и карту. Seed из этого диапазона не пересекаются с seed оценки (1..N <
+  1_000_000).
+- `TacticalEnv.step_action(Action)` (CP7) позволяет исполнять явные `Action`
+  (путь `ScriptedActionSource`) в том же кадровом цикле/награде/early break.
+  `evaluate_source_policy` (`environment/evaluation.py`) использует его для
+  честного сравнения скрипта и модели на одних seed.
+- `evaluate_ppo.py`: оценка `maskable_ppo` и `scripted` на A/B/C на
+  непересекающихся seed 1..N для `blue-1` и `red-1`; метрики — W/D/L, win
+  rate, средняя награда, тики, свои/чужие потери, расход БК, `rejected_actions`,
+  `path_not_found`, `early_break`, `contact_rate`; вывод таблицей и/или JSON.
+- **Первый результат (2026-12-29):** smoke 50 000 шагов — 50 176 шагов,
+  5 140 эпизодов, 293 с (170.6 шаг/с); основной `main_200000` — 200 192 шага,
+  12 034 эпизода, 964.6 с (207.3 шаг/с), 20 чекпоинтов. На текущей награде
+  CP3 политика не открывает огонь (`FIRE_AT` 0 %): smoke коллапсирует в одно
+  `MOVE_TO` и «выигрывает» только через `truncated`; main распределяет шаги
+  между `MOVE_TO` (68.5 %) и `WITHDRAW_TO` (31.5 %), но имеет **0 побед** на
+  A/B/C для `blue-1` и `red-1` (потери противника 0, свой расход БК 0).
+  Скриптовый baseline на тех же seed выигрывает 20–70 % и наносит потери.
+  Это экспериментальное основание для следующей итерации награды/обучения,
+  а не изменение пространства действий или боевой механики.
+- `gymnasium.utils.env_checker.check_env` применим к `TacticalEnv` (v1 и v2 —
+  проходит); `SeedStreamWrapper` в тренировочном режиме намеренно игнорирует
+  `reset(seed)` ради потока разных карт, поэтому `check_env` к нему не
+  применяется (с `honor_explicit_seed=True` — проходит).
+- Результаты smoke/основного прогонов, сравнение и поведенческий анализ —
+  в `docs\phase2_cp7_report.md`.
+
+---
+
 ## Награды, метрики и оценка (CP3)
 
 ```python
@@ -423,8 +504,9 @@ data = report.to_dict()          # сводка + episode_metrics, готово 
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 350 быстрых (248 CP4 + 38 CP2 + 31 CP3 + 10 CP5 + 23 CP6)
-.\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
+.\.venv\Scripts\python.exe -m pytest -q              # 366 passed: 359 быстрых + 7 медленных
+.\.venv\Scripts\python.exe -m pytest -q -m slow      # только 7 медленных (зеркальные серии)
+.\.venv\Scripts\python.exe -m pytest -q -m "not slow" # только 359 быстрых
 ```
 
 CLI-тесты сами задают UTF-8 дочернему процессу, поэтому зелёный прогон не
@@ -443,7 +525,10 @@ headless-импорт без pygame, зеркальная симметрия с�
 харнесс оценки (включая CLI `evaluate.py` и JSON), пересоздание карты в
 `World.reset(seed)` и обновление маски/наблюдения (CP5), Observation v2
 (352 признака, окно 7×7×6, дедлайн) и `ContactSlotTable` (стабильные слоты,
-FIFO-ожидание, единый порядок observe/mask/decode/encode) — CP6.
+FIFO-ожидание, единый порядок observe/mask/decode/encode) — CP6; обучение
+MaskablePPO (`train.py`, seed-поток `SeedStreamWrapper`, оптимизация
+`find_path`), оценка `evaluate_ppo.py` против `ScriptedActionSource` для обеих
+сторон — CP7.
 
 Отдельно закреплены регрессии на найденные при разработке дефекты:
 одинаковые приказы обеим сторонам, боеприпасы в оценке остатка силы,
@@ -492,7 +577,7 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 
 Документы Phase 2 лежат в `docs\`:
 
-- `phase2_decisions.md` — проектные решения CP2–CP6 и их статусы после проверок;
+- `phase2_decisions.md` — проектные решения CP2–CP7 и их статусы после проверок;
 - `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
 - `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
 - `phase2_cp4_implementation_plan.md` — план реализации CP4 (выполнен);
@@ -501,19 +586,22 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 - `phase2_cp3_report.md` — итоговый отчёт CP3: `RewardConfig`/`RewardModel`, метрики, харнесс, CLI;
 - `phase2_cp5_report.md` — итоговый отчёт CP5: пересоздание карты в `World.reset`, тесты, метрики C;
 - `phase2_cp6_report.md` — итоговый отчёт CP6: Observation v2 (352), `ContactSlotTable`, тесты, аудит;
+- `phase2_cp7_report.md` — итоговый отчёт CP7: MaskablePPO, seed-поток, smoke/main, оценка, анализ поведения, аудит;
 - `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
   `phase2_baseline.md` — аудиты и замеры baseline.
 
 CP4 (кодек, маска, изготовки), CP2 (Gymnasium-среда, frame-skip, `ActionSource`),
 CP3 (награды, метрики, оценочный харнесс), CP5 (пересоздание карты в
-`World.reset(seed)`) и CP6 (Observation v2 и слоты контактов) выполнены.
-Следующие шаги:
+`World.reset(seed)`), CP6 (Observation v2 и слоты контактов) и CP7
+(MaskablePPO, seed-поток, оценка против `ScriptedActionSource`, поведенческий
+анализ) выполнены. Следующие шаги:
 
-1. CP7: установить CPU-only PyTorch, `stable-baselines3` и `sb3-contrib`
-   (в `requirements-rl.txt`), реализовать `train.py` с `MaskablePPO`
-   (`models/`, `logs/`, `--seed`, seed-поток для C), smoke 50k и основной
-   эксперимент 200k–500k шагов; оценка на A/B/C на новых seed, сравнение с
-   `ScriptedActionSource` для `blue-1` и `red-1` по метрикам `evaluate.py`.
-2. Анализ поведения обученной политики (не только win rate).
+1. Итерация награды и исследования по выводам CP7: shaping за выстрел/попадание
+   или потенциальная награда за урон, штраф за время, отдельный учёт
+   `truncated`-сравнения сил, `ent_coef > 0`; при необходимости — имитационный
+   warm-start от `ScriptedActionSource`/`ScriptedCommander`; сравнение на тех же
+   seed A/B/C для обеих сторон. Пространство действий и боевую механику без
+   новых данных не менять.
+2. Повторный основной прогон 200k–500k с отобранной наградой и гиперпараметрами.
 3. Обмен контактами и шум обнаружения (отдельные задачи из ограничений Phase 1).
-4. Подобрать веса награды и параметры PPO по результатам обучения.
+4. Self-play и мультиагентные расширения — после получения боеспособной политики.

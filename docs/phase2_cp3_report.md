@@ -161,9 +161,9 @@ report = evaluate_policy(env, model_policy, seeds=range(1, 51), policy_name="ppo
 ### 3.3. `EvaluationReport`
 
 `evaluate_policy(env, policy, *, seeds, policy_name="policy")` — серия
-эпизодов на одном экземпляре среды (`env.reset(seed)` перед каждым;
-ограничение CP5: карта фиксируется при создании среды). Пустой `seeds` —
-`ValueError`.
+эпизодов на одном экземпляре среды (`env.reset(seed)` перед каждым; в CP3
+карта фиксировалась при создании среды, с CP5 пересоздаётся в `reset(seed)` —
+см. `docs/phase2_cp5_report.md`). Пустой `seeds` — `ValueError`.
 
 Свойства отчёта:
 
@@ -204,6 +204,11 @@ report = evaluate_policy(env, model_policy, seeds=range(1, 51), policy_name="ppo
 (`to_dict(include_episodes=True)`).
 
 ### 3.5. Пример метрик (A/B/C, 10 seed, скриптовый противник)
+
+> Срез на момент CP3 (до CP5): для C карта фиксировалась при создании среды.
+> После CP5 `reset(seed)` пересоздаёт карту C, поэтому метрики C изменились —
+> актуальные значения в `docs/phase2_cp5_report.md` (раздел 4). Значения A и B
+> не изменились.
 
 `evaluate.py --policy hold --seeds 10`:
 
@@ -272,7 +277,8 @@ report = evaluate_policy(env, model_policy, seeds=range(1, 51), policy_name="ppo
 - Харнесс оценивает одну политику агента против скриптового противника (или
   бездействующего через `opponent_sources={}`); self-play — CP7+.
 - При переиспользовании среды `seeds` меняют только RNG и начальное
-  состояние, карта остаётся от создания среды (пересоздание в `reset` — CP5).
+  состояние; в CP3 карта оставалась от создания среды (в CP5 `reset(seed)`
+  пересоздаёт карту, см. `docs/phase2_cp5_report.md`).
 - `truncated`-эпизоды могут одновременно иметь `result="win"/"loss"` по
   исходу `_compare_forces()`; смотрите `truncated_count`.
 - Политика должна уважать маску; за замаскированный индекс среда по-прежнему

@@ -1,4 +1,4 @@
-# Tactical AI — Phase 1 + Phase 2 (CP2, CP3, CP4)
+# Tactical AI — Phase 1 + Phase 2 (CP2–CP5)
 
 Двумерная тактическая симуляция боя «отделение против отделения» на сетке 50×50.
 Проект — фундамент для последующего обучения с подкреплением (Gymnasium + PPO),
@@ -6,15 +6,16 @@
 информации о противнике и чёткое разделение слоёв**. Обучения (PPO/SB3) пока
 нет; для среды установлен только `gymnasium`.
 
-> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3: плоское пространство
-> действий `Discrete(5008)`, маска допустимых действий, механика изготовок
-> (скорость, скрытность), Gymnasium-среда `TacticalEnv` с frame-skip и early
-> break, `ActionSource` для скрипта и модели, настраиваемая система наград
-> (`RewardConfig`/`RewardModel`), метрики и оценочный харнесс с CLI
-> `evaluate.py`. 317 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
+> **Статус.** Реализованы Phase 1 + CP1 + CP4 + CP2 + CP3 + CP5: плоское
+> пространство действий `Discrete(5008)`, маска, механика изготовок (скорость,
+> скрытность), Gymnasium-среда `TacticalEnv` с frame-skip и early break,
+> `ActionSource`, награды (`RewardConfig`/`RewardModel`), метрики и харнесс с
+> CLI `evaluate.py`, пересоздание процедурной карты в `World.reset(seed)`.
+> 327 быстрых + 7 медленных тестов; зеркальный баланс 50 seed:
 > A 19/26/5 (тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 0 расхождений.
 > Отчёты: `docs\phase2_cp4_report.md`, `docs\phase2_cp2_report.md`,
-> `docs\phase2_cp3_report.md`. Следующие этапы — CP5 → CP6 → CP7 (PPO).
+> `docs\phase2_cp3_report.md`, `docs\phase2_cp5_report.md`.
+> Следующие этапы — CP6 → CP7 (PPO).
 
 ---
 
@@ -38,6 +39,10 @@
 - CP3: система наград `RewardConfig`/`RewardModel` (`environment/rewards.py`),
   метрики и оценочный харнесс (`environment/evaluation.py`), CLI `evaluate.py`
   для оценки `hold`/`random` политик с выводом сводки и JSON.
+- CP5: `World.reset(seed)` пересоздаёт карту по seed — для C новую
+  процедурную (`GameMap.random` + очистка спавнов + `ensure_connected`), для
+  A/B/symmetric прежнюю детерминированную; `TacticalEnv.reset(seed)` обновляет
+  кэш проходимости и маску.
 
 ---
 
@@ -169,8 +174,8 @@ E:\dev\TacticalAI
 ├── visualization\              pygame
 │   ├── renderer.py             карта, отделения, туман, HUD
 │   └── interface.py            цикл окна, ввод, тайминг
-├── docs\                       аудиты, baseline, проектные документы, отчёты CP2/CP3/CP4
-└── tests\                      317 быстрых + 7 медленных тестов
+├── docs\                       аудиты, baseline, проектные документы, отчёты CP2–CP5
+└── tests\                      327 быстрых + 7 медленных тестов
 ```
 
 ### Порядок одного тика (`World.step`)
@@ -291,9 +296,10 @@ obs, reward, terminated, truncated, info = env.step(0)
 - Противник по умолчанию управляется `ScriptedActionSource`; можно передать
   свои `opponent_sources` (или `{}` для бездействия). `Director` в цикле
   среды не используется.
-- `reset(seed)` сбрасывает мир и состояние среды; карта фиксируется при
-  создании среды (пересоздание в `reset` — CP5).
-- Подробности — `docs\phase2_cp2_report.md`.
+- `reset(seed)` сбрасывает мир, состояние среды и пересоздаёт карту по seed
+  (CP5): для C — новую процедурную, для A/B/symmetric — ту же
+  детерминированную. Кэш проходимости и маска обновляются автоматически.
+- Подробности — `docs\phase2_cp2_report.md`, `docs\phase2_cp5_report.md`.
 
 ---
 
@@ -366,7 +372,7 @@ data = report.to_dict()          # сводка + episode_metrics, готово 
 ## Тесты
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q              # 317 быстрых (248 CP4 + 38 CP2 + 31 CP3)
+.\.venv\Scripts\python.exe -m pytest -q              # 327 быстрых (248 CP4 + 38 CP2 + 31 CP3 + 10 CP5)
 .\.venv\Scripts\python.exe -m pytest -q -m slow      # 7 зеркальных серий
 ```
 
@@ -383,7 +389,8 @@ headless-импорт без pygame, зеркальная симметрия с�
 роли изготовок и PRONE-манёвр, среда CP2 (frame-skip, early break, `FIRE_AT`
 каждый тик, воспроизводимость `reset`, награда, `ActionSource`), система
 наград CP3 (`RewardConfig`/`RewardModel`/`reward_breakdown`), метрики и
-харнесс оценки (включая CLI `evaluate.py` и JSON).
+харнесс оценки (включая CLI `evaluate.py` и JSON), пересоздание карты в
+`World.reset(seed)` и обновление маски/наблюдения (CP5).
 
 Отдельно закреплены регрессии на найденные при разработке дефекты:
 одинаковые приказы обеим сторонам, боеприпасы в оценке остатка силы,
@@ -408,9 +415,11 @@ headless-импорт без pygame, зеркальная симметрия с�
 После CP4 (коэффициенты изготовок включены) зеркальные прогоны 50 seed дают:
 A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 прогонов,
 0 ошибок, 0 расхождений. Подробности и качественный анализ —
-`docs\phase2_cp4_report.md`. CP2 (среда, frame-skip, `ActionSource`) и CP3
-(награды, метрики, харнесс) боевую механику не меняли: те же цифры,
-0 расхождений — `docs\phase2_cp2_report.md`, `docs\phase2_cp3_report.md`.
+`docs\phase2_cp4_report.md`. CP2 (среда, frame-skip, `ActionSource`), CP3
+(награды, метрики, харнесс) и CP5 (пересоздание карты в `reset`) боевую
+механику не меняли: те же цифры, 0 расхождений — `docs\phase2_cp2_report.md`,
+`docs\phase2_cp3_report.md`, `docs\phase2_cp5_report.md`. После CP5 на C
+разные seed в `evaluate.py` дают разные карты (в CP3 карта фиксировалась).
 
 ---
 
@@ -429,24 +438,25 @@ A 19/26/5 (средний тик 31.1), B 27/22/1 (23.4), C 25/24/1 (28.6), 150 
 
 Документы Phase 2 лежат в `docs\`:
 
-- `phase2_decisions.md` — проектные решения CP2/CP3/CP4 и их статусы после проверок;
+- `phase2_decisions.md` — проектные решения CP2–CP5 и их статусы после проверок;
 - `phase2_action_design.md` — проектирование пространства действий `Discrete(5008)`;
 - `phase2_integration_design.md` — интеграция нейросетевой политики и механика изготовок;
 - `phase2_cp4_implementation_plan.md` — план реализации CP4 (выполнен);
 - `phase2_cp4_report.md` — итоговый отчёт CP4: резервная копия, тесты, баланс, качественный анализ;
 - `phase2_cp2_report.md` — итоговый отчёт CP2: `TacticalEnv`, `ActionSource`, frame-skip, награда, тесты;
 - `phase2_cp3_report.md` — итоговый отчёт CP3: `RewardConfig`/`RewardModel`, метрики, харнесс, CLI;
+- `phase2_cp5_report.md` — итоговый отчёт CP5: пересоздание карты в `World.reset`, тесты, метрики C;
 - `action_space_audit.md`, `observation_audit.md`, `performance_baseline.md`,
   `phase2_baseline.md` — аудиты и замеры baseline.
 
-CP4 (кодек, маска, изготовки), CP2 (Gymnasium-среда, frame-skip, `ActionSource`)
-и CP3 (награды, метрики, оценочный харнесс) выполнены. Следующие шаги:
+CP4 (кодек, маска, изготовки), CP2 (Gymnasium-среда, frame-skip, `ActionSource`),
+CP3 (награды, метрики, оценочный харнесс) и CP5 (пересоздание карты в
+`World.reset(seed)`) выполнены. Следующие шаги:
 
-1. CP5: пересоздание процедурной карты в `World.reset` для обучения на разных
-   картах; обмен контактами и шум обнаружения.
-2. CP6: стабильные id целей при нескольких контактах, расширение наблюдения
+1. CP6: стабильные id целей при нескольких контактах, расширение наблюдения
    (локальная карта, дедлайн).
-3. CP7: установить Stable-Baselines3/PyTorch и обучить PPO (MaskablePPO) на
+2. CP7: установить Stable-Baselines3/PyTorch и обучить PPO (MaskablePPO) на
    `TacticalEnv` с `RewardConfig`; сравнение с `ScriptedCommander` на одних
    seed и метриками `evaluate.py`.
+3. Обмен контактами и шум обнаружения (отдельные задачи из ограничений Phase 1).
 4. Подобрать веса награды и параметры PPO по результатам обучения.
